@@ -1,23 +1,44 @@
-from datetime import datetime, timezone
-
-from sqlalchemy import DateTime, Integer
+from sqlalchemy import Boolean, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .session import Base
 
 
-class FareReport(Base):
-    """실제 택시 요금 제보 → 요금 추정 보정용. 사용자 식별 정보 없음, 좌표는 약 100m 단위로 뭉갠다."""
+class RouteRow(Base):
+    """심야버스 노선(고정 데이터). 서울시 API → scripts/sync 로 적재."""
 
-    __tablename__ = "fare_reports"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    origin_lat: Mapped[float]
-    origin_lng: Mapped[float]
-    dest_lat: Mapped[float]
-    dest_lng: Mapped[float]
-    estimated_fare: Mapped[int]
-    actual_fare: Mapped[int]
-    taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
-    )
+    __tablename__ = "bus_routes"
+    id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    name: Mapped[str] = mapped_column(String(40))
+    fare: Mapped[int] = mapped_column(Integer)
+    interval_min: Mapped[int] = mapped_column(Integer, default=30)
+    service_start_min: Mapped[int] = mapped_column(Integer)
+    service_end_min: Mapped[int] = mapped_column(Integer)
+
+
+class StopRow(Base):
+    """정류장. is_major_hub 는 사람이 덮어쓰는 값(NULL=이름 규칙으로 자동 판단, sync 가 건드리지 않음)."""
+
+    __tablename__ = "bus_stops"
+    id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), index=True)
+    lat: Mapped[float]
+    lng: Mapped[float]
+    # 사람이 직접 지정(최우선). NULL=지정 안 함. 어떤 스크립트도 이 값을 덮어쓰지 않는다.
+    is_major_hub: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    hub_note: Mapped[str] = mapped_column(String(80), default="")
+    # 스크립트(scripts/tag_hubs.py)가 공공데이터로 자동 판별한 값. 다시 돌리면 갱신된다.
+    auto_hub: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    auto_note: Mapped[str] = mapped_column(String(80), default="")
+    # geom(geography Point) 컬럼과 GiST 인덱스는 PostgreSQL 에서 session.prepare_postgis() 가 추가한다.
+
+
+class RouteStopRow(Base):
+    """노선-정류장 순번(운행 순서)."""
+
+    __tablename__ = "bus_route_stops"
+    route_id: Mapped[str] = mapped_column(ForeignKey("bus_routes.id", ondelete="CASCADE"), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
+    stop_id: Mapped[str] = mapped_column(ForeignKey("bus_stops.id"), index=True)
+    direction: Mapped[str] = mapped_column(String(80), default="")
+    is_turn: Mapped[bool] = mapped_column(Boolean, default=False)

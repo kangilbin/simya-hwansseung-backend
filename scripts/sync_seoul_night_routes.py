@@ -1,6 +1,7 @@
 """서울 N버스 노선·정류장을 받아 data/night_routes.json 스냅샷으로 저장.
 사용: .venv/bin/python scripts/sync_seoul_night_routes.py
 """
+import asyncio
 import json
 import sys
 import time
@@ -51,7 +52,37 @@ def to_snapshot_route(route: dict, stations: list[dict], info: dict | None = Non
     }
 
 
+async def _write_db(raw: list[dict]) -> int:
+    from app.bus.repo import import_routes
+    from app.db import models as _m  # noqa: F401
+    from app.db import session as db
+
+    async with db.engine.begin() as conn:
+        await conn.run_sync(db.Base.metadata.create_all)
+        await db.prepare_postgis(conn)
+    async for sess in db.get_session():
+        n = await import_routes(sess, raw)
+    await db.engine.dispose()
+    return n
+
+
+def _store(raw: list[dict]) -> None:
+    """DB 가 설정돼 있으면 DB 에, 아니면 JSON 스냅샷 파일에 저장."""
+    from app.core.config import DATABASE_URL
+
+    if DATABASE_URL:
+        n = asyncio.run(_write_db(raw))
+        print(f"{n}개 노선을 DB 에 적재했습니다 (정류장의 거점 덮어쓰기 값은 유지)")
+    else:
+        NIGHT_ROUTES_JSON.parent.mkdir(exist_ok=True)
+        NIGHT_ROUTES_JSON.write_text(json.dumps(raw, ensure_ascii=False))
+        print(f"{len(raw)}개 노선 저장 → {NIGHT_ROUTES_JSON}")
+
+
 def main() -> int:
+    if "--from-json" in sys.argv:  # 이미 받아 둔 스냅샷을 API 호출 없이 DB 로 옮긴다
+        _store(json.loads(NIGHT_ROUTES_JSON.read_text()))
+        return 0
     if not SERVICE_KEY:
         print("TAGO_SERVICE_KEY 가 backend/.env 에 없습니다.")
         return 1
@@ -71,9 +102,7 @@ def main() -> int:
                 )
             )
             time.sleep(0.15)
-    NIGHT_ROUTES_JSON.parent.mkdir(exist_ok=True)
-    NIGHT_ROUTES_JSON.write_text(json.dumps(out, ensure_ascii=False))
-    print(f"{len(out)}개 노선 저장 → {NIGHT_ROUTES_JSON}")
+    _store(out)
     return 0
 
 

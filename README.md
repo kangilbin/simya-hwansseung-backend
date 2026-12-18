@@ -13,23 +13,31 @@ cp .env.example .env        # TAGO_SERVICE_KEY 입력 (커밋 금지)
 ```
 서울시 `노선정보조회 서비스` 활용신청이 필요합니다(data.go.kr, 무료).
 
-## DB (PostgreSQL, 로컬 Docker)
-`.env` 의 `DATABASE_URL` 을 설정하면 연결됩니다. 없으면 DB 없이 동작합니다(현재 조회 API는 DB 불필요).
+## DB (PostgreSQL + PostGIS, 로컬 Docker)
+노선·정류장·순번은 DB가 원본이고, 서버가 시작할 때 메모리에 올려 검색합니다(검색 시 DB·외부 API 호출 없음).
 ```bash
-docker compose up -d                       # 호스트 5433 포트
-curl localhost:8000/health/db              # {"configured":true,"ok":true}
+docker compose up -d                       # postgis/postgis:17 (호스트 5433). Apple Silicon 은 amd64 에뮬레이션으로 실행
+cp .env.example .env                       # DATABASE_URL, TAGO_SERVICE_KEY
+.venv/bin/python scripts/sync_seoul_night_routes.py            # 서울시 API → DB 적재 (노선·정류장·첫차막차·배차간격)
+.venv/bin/python scripts/sync_seoul_night_routes.py --from-json # 이미 받은 data/night_routes.json 을 DB 로 (API 호출 없음)
+.venv/bin/python scripts/tag_hubs.py --subway-csv 역사.csv      # 택시 거점 자동 태깅 (--dry-run 으로 시험)
 ```
-테이블(fare_reports)은 서버 시작 시 자동 생성됩니다(개발용). 운영 배포 전에 Alembic 마이그레이션으로 전환 필요.
+- `GET /health/db`, `GET /v1/stops/nearby?lat=&lng=&radius_m=` (PostGIS 반경 검색)
+- DATABASE_URL 이 없으면 JSON 스냅샷 → 샘플 데이터 순으로 동작합니다.
+
+### 택시 거점 판별 (우선순위)
+1. `is_major_hub` / `hub_note` — **사람이 직접 지정**(최우선, 어떤 스크립트도 덮어쓰지 않음)
+   `UPDATE bus_stops SET is_major_hub=false WHERE name LIKE '%OO%';` 후 서버 재시작
+2. `auto_hub` / `auto_note` — `scripts/tag_hubs.py` 가 ①지하철역 반경 300m(전국도시철도역사정보표준데이터 CSV) ②이름 키워드 ③정차 노선 수(N버스만 있을 땐 3, 전체 버스면 8)로 자동 태깅
+3. 태깅 전이면 이름 규칙으로 판단
 
 ## API
 - `POST /v1/routes/search` 출발·도착 → 택시 단독 + 버스환승안(최대 3개)
 - `GET /v1/places/search?q=` 역·N버스 정류장 → 부족 시 OSM Nominatim
 - `GET /health`, `GET /health/db`
-- `POST /v1/fare-reports` 실제 택시 요금 제보(익명·IP당 시간당 10건·좌표 ≈100m로 뭉갬). 요금 추정 보정용
-- 내부 통계(비공개): `.venv/bin/python scripts/stats.py`
 
 ## 개인정보 원칙
-즐겨찾기·검색 기록은 **앱(기기) 안에만 저장**하고 서버로 보내지 않습니다. 서버 DB는 익명 요금 제보만 저장합니다(사용자 식별 정보 없음).
+즐겨찾기·검색 기록은 **앱(기기) 안에만 저장**합니다. 서버 DB에는 사용자 데이터가 없고 버스 노선·정류장 같은 공공 데이터만 있습니다.
 
 ## 구조
 `app/{core,bus,taxi,place,route}` 도메인별 수직 슬라이스. 핵심 흐름은 `app/route/search_night_route.py`.

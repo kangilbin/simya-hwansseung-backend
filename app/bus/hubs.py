@@ -26,7 +26,20 @@ def build_index(routes: list[BusRoute]) -> dict[str, str]:
     index: dict[str, str] = {}
     for r in routes:
         for s in r.stops:
-            if s.id in index or BANNED.search(s.name):
+            if s.id in index:
+                continue
+            if s.hub is False:  # 사람이 '택시 잡기 어려움'으로 지정 → 항상 제외
+                continue
+            if s.hub is True:  # 사람이 '택시 잘 잡힘'으로 지정 → 이름 규칙보다 우선
+                index[s.id] = s.hub_note or "택시가 잘 잡히는 곳이에요"
+                continue
+            if s.auto_hub is False:  # 스크립트가 외곽·골목으로 분류
+                continue
+            if s.auto_hub is True:  # 스크립트가 역세권·큰길·환승 거점으로 분류
+                index[s.id] = s.auto_note or "택시가 잘 잡히는 곳이에요"
+                continue
+            # 아직 태깅 전(DB 미사용·샘플 등)이면 이름 규칙으로 판단
+            if BANNED.search(s.name):
                 continue
             reason = next((msg for pat, msg in REASONS if pat.search(s.name)), None)
             if (

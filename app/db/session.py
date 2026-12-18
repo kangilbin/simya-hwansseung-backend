@@ -33,3 +33,20 @@ async def ping() -> bool:
     async with engine.connect() as conn:
         await conn.execute(text("SELECT 1"))
     return True
+
+
+async def prepare_postgis(conn) -> bool:
+    """PostgreSQL 이면 PostGIS 확장·geom 컬럼·GiST 인덱스를 준비. 불가능하면 False(반경 검색만 비활성)."""
+    if conn.dialect.name != "postgresql":
+        return False
+    try:
+        async with conn.begin_nested():
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
+            await conn.execute(text(
+                "ALTER TABLE bus_stops ADD COLUMN IF NOT EXISTS geom geography(Point,4326) "
+                "GENERATED ALWAYS AS (ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography) STORED"
+            ))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_bus_stops_geom ON bus_stops USING gist (geom)"))
+        return True
+    except Exception:
+        return False

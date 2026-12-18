@@ -1,7 +1,8 @@
 # 로컬 개발용 PostgreSQL (호스트 5433 → 컨테이너 5432; 5432는 다른 프로젝트 DB가 쓰고 있음). 직접 띄우셨다면 이 파일은 쓰지 않아도 됩니다.
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgis/postgis:17-3.5-alpine
+    platform: linux/amd64   # 공식 이미지는 amd64 만 제공 → Apple Silicon 에서는 에뮬레이션으로 실행
     environment:
       POSTGRES_USER: simya
       POSTGRES_PASSWORD: simya

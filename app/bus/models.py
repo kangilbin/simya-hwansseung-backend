@@ -10,6 +10,10 @@ class Stop:
     lng: float
     direction: str = ""      # 방면(진행 종점 이름)
     is_turn: bool = False    # 회차 지점 여부
+    hub: bool | None = None  # 사람이 지정한 택시 거점 여부(None=자동 판단)
+    hub_note: str = ""
+    auto_hub: bool | None = None   # 스크립트가 자동 판별한 거점 여부
+    auto_note: str = ""
 
 
 @dataclass(frozen=True)

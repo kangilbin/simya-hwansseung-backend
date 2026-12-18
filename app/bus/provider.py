@@ -47,11 +47,26 @@ class SnapshotBusProvider:
         return self._routes
 
 
+class StaticBusProvider:
+    """DB 에서 읽어 메모리에 올려 둔 노선."""
+
+    def __init__(self, routes: list[BusRoute]):
+        self._routes = routes
+
+    def night_routes(self) -> list[BusRoute]:
+        return self._routes
+
+
 _cached: BusProvider | None = None
 
 
+def set_provider(p: BusProvider | None) -> None:
+    global _cached
+    _cached = p
+
+
 def get_provider() -> BusProvider:
-    """스냅샷이 있으면 실데이터, 없으면 샘플."""
+    """DB(시작 시 적재) → 스냅샷 JSON → 샘플 순으로 사용."""
     global _cached
     if _cached is None:
         _cached = SnapshotBusProvider() if NIGHT_ROUTES_JSON.exists() else SampleBusProvider()
