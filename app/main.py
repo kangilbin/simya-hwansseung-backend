@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.db import models as _models  # noqa: F401  (테이블 등록)
 from app.db import session as db
-from app.me.router import router as me_router
+from app.fare.router import router as fare_router
 from app.place.router import router as place_router
 from app.route.router import router as route_router
 
@@ -26,7 +26,7 @@ app = FastAPI(title="심야환승 API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.include_router(route_router)
 app.include_router(place_router)
-app.include_router(me_router)
+app.include_router(fare_router)
 
 
 @app.get("/health")

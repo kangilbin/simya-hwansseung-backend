@@ -28,6 +28,8 @@ def _taxi_leg(name: str, a_lat: float, a_lng: float, dest: Place, at: datetime) 
     )
     return TaxiLeg(
         from_name=name,
+        from_lat=a_lat,
+        from_lng=a_lng,
         distance_m=int(d),
         minutes=estimate_minutes(d),
         fare=estimate_fare(d, at),

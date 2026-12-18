@@ -30,6 +30,8 @@ class BusLeg(BaseModel):
 
 class TaxiLeg(BaseModel):
     from_name: str
+    from_lat: float
+    from_lng: float
     distance_m: int
     minutes: int
     fare: int
