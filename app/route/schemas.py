@@ -1,0 +1,51 @@
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+
+class Place(BaseModel):
+    name: str = ""
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+class SearchRequest(BaseModel):
+    origin: Place
+    destination: Place
+    depart_at: datetime | None = None  # 없으면 서버 현재 시각(KST)
+
+
+class BusLeg(BaseModel):
+    route_name: str
+    board: str
+    alight: str
+    direction: str = ""  # 방면
+    alight_note: str = ""  # 하차 지점이 택시 잡기 쉬운 이유
+    stops: int
+    minutes: int
+    fare: int
+    wait_minutes: int
+    walk_m: int
+
+
+class TaxiLeg(BaseModel):
+    from_name: str
+    distance_m: int
+    minutes: int
+    fare: int
+    deeplink: str
+
+
+class RouteOption(BaseModel):
+    kind: str  # "taxi" | "bus_taxi"
+    total_fare: int
+    total_minutes: int
+    saved: int  # 택시 단독 대비 절감액(택시 단독은 0)
+    bus: BusLeg | None = None
+    taxi: TaxiLeg
+
+
+class SearchResponse(BaseModel):
+    options: list[RouteOption]
+    night_surcharge: float
+    bus_in_service: bool = True  # 심야버스 운행 시간대 여부

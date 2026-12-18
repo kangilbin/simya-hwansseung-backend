@@ -1,0 +1,58 @@
+import json
+from typing import Protocol
+
+from app.core.config import NIGHT_ROUTES_JSON
+
+from .models import BusRoute, Stop
+from .sample_data import SAMPLE_ROUTES
+
+
+class BusProvider(Protocol):
+    def night_routes(self) -> list[BusRoute]: ...
+
+
+class SampleBusProvider:
+    """개발용 샘플(근사 좌표). 실제 노선과 다름."""
+
+    def night_routes(self) -> list[BusRoute]:
+        return SAMPLE_ROUTES
+
+
+class SnapshotBusProvider:
+    """scripts/sync_seoul_night_routes.py 가 만든 실데이터 스냅샷. 메모리에 한 번만 로드."""
+
+    def __init__(self, path=NIGHT_ROUTES_JSON):
+        raw = json.loads(path.read_text())
+        self._routes = [
+            BusRoute(
+                id=r["id"],
+                name=r["name"],
+                fare=r["fare"],
+                interval_min=r.get("interval_min", 30),
+                service_start_min=r.get("service_start_min", 23 * 60 + 30),
+                service_end_min=r.get("service_end_min", 5 * 60),
+                stops=tuple(
+                    Stop(
+                        s["id"], s["name"], s["lat"], s["lng"],
+                        s.get("direction", ""), s.get("is_turn", False),
+                    )
+                    for s in r["stops"]
+                    if "(가상)" not in s["name"]  # 실제로 서지 않는 가상 정류장 제외
+                ),
+            )
+            for r in raw
+        ]
+
+    def night_routes(self) -> list[BusRoute]:
+        return self._routes
+
+
+_cached: BusProvider | None = None
+
+
+def get_provider() -> BusProvider:
+    """스냅샷이 있으면 실데이터, 없으면 샘플."""
+    global _cached
+    if _cached is None:
+        _cached = SnapshotBusProvider() if NIGHT_ROUTES_JSON.exists() else SampleBusProvider()
+    return _cached

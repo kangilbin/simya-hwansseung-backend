@@ -1,0 +1,30 @@
+"""서울 중형택시 요금 추정(2023-02 개정 기준). 요금표는 이 파일에만 둔다."""
+from datetime import datetime
+
+BASE_FARE = 4800
+BASE_DISTANCE_M = 1600
+STEP_M = 131          # 이후 131m 마다 100원
+STEP_FARE = 100
+AVG_SPEED_KMH = 28.0  # 심야 평균 주행속도 (시간요금은 거리요금에 흡수해 근사)
+
+
+def night_multiplier(at: datetime) -> float:
+    h = at.hour
+    if h >= 23 or h < 2:
+        return 1.4
+    if 2 <= h < 4:
+        return 1.2
+    if 22 <= h < 23:
+        return 1.2
+    return 1.0
+
+
+def estimate_fare(distance_m: float, at: datetime) -> int:
+    extra = max(0.0, distance_m - BASE_DISTANCE_M)
+    fare = BASE_FARE + (extra / STEP_M) * STEP_FARE
+    fare *= night_multiplier(at)
+    return int(round(fare / 100.0)) * 100  # 100원 단위
+
+
+def estimate_minutes(distance_m: float) -> int:
+    return max(3, round(distance_m / 1000 / AVG_SPEED_KMH * 60))
