@@ -21,3 +21,6 @@ _load_dotenv()
 # data.go.kr 에서 복사한 인코딩 키 그대로(%2F, %3D 포함)를 쓴다.
 SERVICE_KEY = os.environ.get("TAGO_SERVICE_KEY", "")
 NIGHT_ROUTES_JSON = _ROOT / "data" / "night_routes.json"
+
+# 예: postgresql+psycopg://simya:simya@localhost:5432/simya  (없으면 DB 기능만 비활성)
+DATABASE_URL = os.environ.get("DATABASE_URL", "")

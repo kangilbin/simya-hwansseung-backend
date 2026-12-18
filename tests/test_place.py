@@ -16,3 +16,10 @@ def test_local_search_and_default():
 def test_query_too_long_rejected():
     with TestClient(app) as c:
         assert c.get("/v1/places/search", params={"q": "가" * 41}).status_code == 422
+
+
+def test_health_db_without_database_url():
+    with TestClient(app) as c:
+        r = c.get("/health/db").json()
+        # DATABASE_URL 이 없으면 configured=false, 있으면 연결 여부만 확인한다
+        assert "configured" in r and "ok" in r

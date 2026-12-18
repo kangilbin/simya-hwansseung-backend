@@ -1,0 +1,14 @@
+# 로컬 개발용 PostgreSQL (호스트 5433 → 컨테이너 5432; 5432는 다른 프로젝트 DB가 쓰고 있음). 직접 띄우셨다면 이 파일은 쓰지 않아도 됩니다.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: simya
+      POSTGRES_PASSWORD: simya
+      POSTGRES_DB: simya
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - simya_pg:/var/lib/postgresql/data
+volumes:
+  simya_pg:
