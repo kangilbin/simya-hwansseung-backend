@@ -94,3 +94,18 @@ def test_nearby_stops_bbox_and_distance():
         await eng.dispose()
 
     run(go())
+
+
+def test_역_근처여도_아파트_앞은_거점이_아니다():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import tag_hubs
+
+    st = [(37.5, 127.0)]  # 정류장 바로 옆에 역이 있다고 가정
+    f = lambda n: tag_hubs.classify(n, 37.5, 127.0, 1, st, 300, 3)[0]
+    assert f("잠실엘스아파트앞") is False
+    assert f("지축역센트럴푸르지오아파트") is False
+    assert f("홍대입구") is True            # 진짜 역 입구는 그대로 거점
+    assert f("개봉역.영화아파트") is True    # 이름에 역이 직접 들어가면 예외

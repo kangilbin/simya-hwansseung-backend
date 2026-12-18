@@ -10,6 +10,7 @@
 import argparse
 import asyncio
 import csv
+import re
 import sys
 from math import cos, radians
 from pathlib import Path
@@ -22,8 +23,8 @@ from app.core.geo import haversine_m  # noqa: E402
 from app.db import models as m  # noqa: E402
 from app.db import session as db  # noqa: E402
 
-LAT_KEYS = ("역위도", "위도", "lat", "latitude")
-LNG_KEYS = ("역경도", "경도", "lng", "lon", "longitude")
+LAT_KEYS = ("역위도", "위도", "lat", "latitude", "환승역y좌표", "y좌표")
+LNG_KEYS = ("역경도", "경도", "lng", "lon", "longitude", "환승역x좌표", "x좌표")
 
 
 def read_stations(path: str) -> list[tuple[float, float]]:
@@ -61,10 +62,16 @@ def near_station(lat: float, lng: float, stations, radius_m: int) -> bool:
     )
 
 
+APARTMENT = re.compile(r"아파트|빌라|맨션|주공|단지|빌리지|타운")
+
+
 def classify(name, lat, lng, n_routes, stations, radius_m, min_routes) -> tuple[bool | None, str]:
     """(True/False/None, 이유). False(외곽·골목)가 항상 먼저 — 아파트·차고지 앞은 역 근처여도 제외하지 않는 건 아래 순서 때문."""
     if BANNED.search(name):
         return False, "외곽·차고지"
+    # 아파트·빌라 단지 앞은 역 300m 안이어도 택시 잡기 쉬운 곳이 아니다(이름에 역이 직접 들어간 경우만 예외)
+    if APARTMENT.search(name) and not any(pat.search(name) for pat, _ in REASONS):
+        return False, "주거지·시설 앞"
     if stations and near_station(lat, lng, stations, radius_m):
         return True, "역 앞이라 택시 잡기 쉬워요"
     for pat, msg in REASONS:
