@@ -13,17 +13,17 @@ cp .env.example .env        # TAGO_SERVICE_KEY 입력 (커밋 금지)
 ```
 서울시 `노선정보조회 서비스` 활용신청이 필요합니다(data.go.kr, 무료).
 
-## DB (PostgreSQL + PostGIS, 로컬 Docker)
-노선·정류장·순번은 DB가 원본이고, 서버가 시작할 때 메모리에 올려 검색합니다(검색 시 DB·외부 API 호출 없음).
+## DB (SQLite 파일, 설치·서버 불필요)
+노선·정류장·순번은 `data/simya.db`(SQLite)가 원본이고, 서버가 시작할 때 메모리에 올려 검색합니다(검색 시 DB·외부 API 호출 없음, 약 5ms).
 ```bash
-docker compose up -d                       # postgis/postgis:17 (호스트 5433). Apple Silicon 은 amd64 에뮬레이션으로 실행
-cp .env.example .env                       # DATABASE_URL, TAGO_SERVICE_KEY
-.venv/bin/python scripts/sync_seoul_night_routes.py            # 서울시 API → DB 적재 (노선·정류장·첫차막차·배차간격)
+cp .env.example .env                                            # TAGO_SERVICE_KEY 입력 (DATABASE_URL 은 비워 두면 SQLite)
+.venv/bin/python scripts/sync_seoul_night_routes.py             # 서울시 API → DB 적재 (노선·정류장·첫차막차·배차간격)
 .venv/bin/python scripts/sync_seoul_night_routes.py --from-json # 이미 받은 data/night_routes.json 을 DB 로 (API 호출 없음)
-.venv/bin/python scripts/tag_hubs.py --subway-csv 역사.csv      # 택시 거점 자동 태깅 (--dry-run 으로 시험)
+.venv/bin/python scripts/tag_hubs.py --subway-csv 역사.csv       # 택시 거점 자동 태깅 (--dry-run 으로 시험)
 ```
-- `GET /health/db`, `GET /v1/stops/nearby?lat=&lng=&radius_m=` (PostGIS 반경 검색)
-- DATABASE_URL 이 없으면 JSON 스냅샷 → 샘플 데이터 순으로 동작합니다.
+- `GET /health/db`, `GET /v1/stops/nearby?lat=&lng=&radius_m=` (위경도 범위 → 거리 계산, 확장 불필요)
+- DB 파일은 git 에 올리지 않습니다. 공공데이터라 스크립트로 언제든 다시 만들 수 있습니다.
+- **PostgreSQL 로 옮길 때**(정류장이 수만 개 이상, 사용자 데이터 저장, 서버 여러 대): `docker compose -f docker-compose.postgres.yml up -d` 후 `.env` 에 `DATABASE_URL=postgresql+psycopg://...` 설정. 코드 변경은 필요 없고, 반경 검색이 무거워지면 PostGIS 로 교체.
 
 ### 택시 거점 판별 (우선순위)
 1. `is_major_hub` / `hub_note` — **사람이 직접 지정**(최우선, 어떤 스크립트도 덮어쓰지 않음)

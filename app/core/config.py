@@ -22,5 +22,5 @@ _load_dotenv()
 SERVICE_KEY = os.environ.get("TAGO_SERVICE_KEY", "")
 NIGHT_ROUTES_JSON = _ROOT / "data" / "night_routes.json"
 
-# 예: postgresql+psycopg://simya:simya@localhost:5432/simya  (없으면 DB 기능만 비활성)
-DATABASE_URL = os.environ.get("DATABASE_URL", "")
+# 기본은 SQLite 파일(설치·서버 불필요). PostgreSQL 로 옮길 땐 postgresql+psycopg://사용자:비번@호스트:포트/DB
+DATABASE_URL = os.environ.get("DATABASE_URL") or f"sqlite+aiosqlite:///{_ROOT / 'data' / 'simya.db'}"

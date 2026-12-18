@@ -1,4 +1,5 @@
 import asyncio
+import copy
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -45,8 +46,9 @@ def test_import_load_roundtrip_and_overrides_survive_resync():
             await s.execute(update(m.StopRow).where(m.StopRow.id == "s1").values(auto_hub=True, auto_note="자동"))
             await s.commit()
             # 재동기화(좌표가 바뀌어도) → 지정값·자동값은 유지
-            RAW[0]["stops"][2]["lat"] = 37.53
-            await import_routes(s, RAW)
+            changed = copy.deepcopy(RAW)
+            changed[0]["stops"][2]["lat"] = 37.53
+            await import_routes(s, changed)
             s3 = await s.scalar(select(m.StopRow).where(m.StopRow.id == "s3"))
             s1 = await s.scalar(select(m.StopRow).where(m.StopRow.id == "s1"))
             assert s3.is_major_hub is True and s3.hub_note == "대로변" and s3.lat == 37.53
@@ -74,3 +76,21 @@ def test_manual_beats_auto_beats_name_rules():
     assert "a" not in idx and idx["b"] == "새벽 택시 많음"
     assert "c" not in idx and idx["d"] == "역세권"
     assert "e" not in idx and "f" in idx
+
+
+def test_nearby_stops_bbox_and_distance():
+    from app.bus.repo import nearby_stops
+
+    async def go():
+        eng, sm = await _db()
+        async with sm() as s:
+            await import_routes(s, RAW)
+            near = await nearby_stops(s, 37.5, 127.0, 300)
+            assert [h["id"] for h in near] == ["s1"] and near[0]["distance_m"] == 0
+            wide = await nearby_stops(s, 37.5, 127.0, 3000)
+            assert [h["id"] for h in wide] == ["s1", "s2", "s3"]
+            assert wide[0]["distance_m"] <= wide[1]["distance_m"] <= wide[2]["distance_m"]
+            assert await nearby_stops(s, 36.0, 127.0, 3000) == []
+        await eng.dispose()
+
+    run(go())

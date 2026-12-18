@@ -30,7 +30,6 @@ class StopRow(Base):
     # 스크립트(scripts/tag_hubs.py)가 공공데이터로 자동 판별한 값. 다시 돌리면 갱신된다.
     auto_hub: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     auto_note: Mapped[str] = mapped_column(String(80), default="")
-    # geom(geography Point) 컬럼과 GiST 인덱스는 PostgreSQL 에서 session.prepare_postgis() 가 추가한다.
 
 
 class RouteStopRow(Base):

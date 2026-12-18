@@ -19,7 +19,6 @@ async def lifespan(app: FastAPI):
         if db.engine is not None:
             async with db.engine.begin() as conn:
                 await conn.run_sync(db.Base.metadata.create_all)  # 개발용. 운영은 Alembic 마이그레이션
-                app.state.postgis = await db.prepare_postgis(conn)
             async for s in db.get_session():  # 노선·정류장을 메모리에 올려 검색은 DB 조회 없이 처리
                 routes = await load_routes(s)
                 if routes:

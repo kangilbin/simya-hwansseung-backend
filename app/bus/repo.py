@@ -1,7 +1,10 @@
 """노선·정류장 저장소(DB). 검색 시에는 시작 시 메모리에 올린 데이터를 쓰고, DB 는 원본/편집/반경조회 용도."""
-from sqlalchemy import delete, select, text
+from math import cos, radians
+
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.geo import haversine_m
 from app.db.models import RouteRow, RouteStopRow, StopRow
 
 from .models import BusRoute, Stop
@@ -64,13 +67,15 @@ async def load_routes(session: AsyncSession) -> list[BusRoute]:
 
 
 async def nearby_stops(session: AsyncSession, lat: float, lng: float, radius_m: int, limit: int = 20) -> list[dict]:
-    """PostGIS 반경 검색(GiST 인덱스). PostGIS 가 없으면 예외."""
-    res = await session.execute(
-        text(
-            "SELECT id, name, lat, lng, ST_Distance(geom, p.g) AS dist FROM bus_stops, "
-            "(SELECT ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography AS g) p "
-            "WHERE ST_DWithin(geom, p.g, :r) ORDER BY dist LIMIT :n"
-        ),
-        {"lat": lat, "lng": lng, "r": radius_m, "n": limit},
-    )
-    return [dict(id=r.id, name=r.name, lat=r.lat, lng=r.lng, distance_m=round(r.dist)) for r in res]
+    """반경 내 정류장. 위경도 범위로 먼저 거른 뒤 거리를 계산한다(SQLite/PostgreSQL 공통, 확장 불필요).
+    정류장이 수만 개를 넘어 공간 질의가 무거워지면 PostGIS 로 교체한다."""
+    dlat = radius_m / 111_000
+    dlng = radius_m / (111_000 * max(cos(radians(lat)), 0.01))
+    rows = (await session.execute(
+        select(StopRow.id, StopRow.name, StopRow.lat, StopRow.lng).where(
+            StopRow.lat.between(lat - dlat, lat + dlat), StopRow.lng.between(lng - dlng, lng + dlng)
+        )
+    )).all()
+    hits = [(haversine_m(lat, lng, r.lat, r.lng), r) for r in rows]
+    hits = sorted((h for h in hits if h[0] <= radius_m), key=lambda h: h[0])[:limit]
+    return [dict(id=r.id, name=r.name, lat=r.lat, lng=r.lng, distance_m=round(d)) for d, r in hits]

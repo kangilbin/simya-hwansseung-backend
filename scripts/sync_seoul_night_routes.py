@@ -59,7 +59,6 @@ async def _write_db(raw: list[dict]) -> int:
 
     async with db.engine.begin() as conn:
         await conn.run_sync(db.Base.metadata.create_all)
-        await db.prepare_postgis(conn)
     async for sess in db.get_session():
         n = await import_routes(sess, raw)
     await db.engine.dispose()
@@ -67,16 +66,11 @@ async def _write_db(raw: list[dict]) -> int:
 
 
 def _store(raw: list[dict]) -> None:
-    """DB 가 설정돼 있으면 DB 에, 아니면 JSON 스냅샷 파일에 저장."""
-    from app.core.config import DATABASE_URL
-
-    if DATABASE_URL:
-        n = asyncio.run(_write_db(raw))
-        print(f"{n}개 노선을 DB 에 적재했습니다 (정류장의 거점 덮어쓰기 값은 유지)")
-    else:
-        NIGHT_ROUTES_JSON.parent.mkdir(exist_ok=True)
-        NIGHT_ROUTES_JSON.write_text(json.dumps(raw, ensure_ascii=False))
-        print(f"{len(raw)}개 노선 저장 → {NIGHT_ROUTES_JSON}")
+    """DB 에 적재(정류장의 거점 지정값은 유지). 받은 원본은 data/night_routes.json 에도 백업한다."""
+    NIGHT_ROUTES_JSON.parent.mkdir(exist_ok=True)
+    NIGHT_ROUTES_JSON.write_text(json.dumps(raw, ensure_ascii=False))
+    n = asyncio.run(_write_db(raw))
+    print(f"{n}개 노선을 DB 에 적재했습니다 (정류장의 거점 지정값은 유지)")
 
 
 def main() -> int:
