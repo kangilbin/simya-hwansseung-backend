@@ -27,7 +27,16 @@ class BusRoute:
     service_start_min: int = 23 * 60 + 30   # 운행 시작(분, 자정 기준)
     service_end_min: int = 5 * 60           # 운행 종료(익일)
 
+    @property
+    def schedule_reliable(self) -> bool:
+        """운행 시간대가 1시간 미만이면 원본 데이터 오류로 본다.
+        (예: 경기 노선 N999고양은 서울시 API가 첫차 23:10·막차 23:30, 배차 0분으로 줌)
+        이런 노선은 잘못된 시간에 추천하느니 추천에서 뺀다."""
+        return (self.service_end_min - self.service_start_min) % (24 * 60) >= 60
+
     def is_running(self, at: datetime) -> bool:
+        if not self.schedule_reliable:
+            return False
         m = at.hour * 60 + at.minute
         s, e = self.service_start_min, self.service_end_min
         if s <= e:

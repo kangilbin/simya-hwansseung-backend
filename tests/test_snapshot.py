@@ -76,3 +76,17 @@ def test_hub_rules():
     assert "c" not in idx            # 일반 정류장
     assert "e" in idx                # 여러 노선이 서는 곳
     assert "f" not in idx            # 여러 노선이 서도 IC는 제외
+
+
+def test_운행시간이_1시간_미만인_노선은_추천에서_뺀다():
+    from datetime import datetime
+
+    from app.bus.models import BusRoute
+
+    # N999고양처럼 서울시 API가 23:10~23:30만 준 경우 (경기 노선, 시간표 불완전)
+    bad = BusRoute(id="x", name="N999고양", fare=2500, stops=(),
+                   service_start_min=23 * 60 + 10, service_end_min=23 * 60 + 30)
+    ok = BusRoute(id="y", name="N61", fare=2500, stops=(),
+                  service_start_min=23 * 60 + 40, service_end_min=4 * 60 + 10)
+    assert not bad.schedule_reliable and not bad.is_running(datetime(2026, 12, 19, 23, 20))
+    assert ok.schedule_reliable and ok.is_running(datetime(2026, 12, 19, 1, 0))
