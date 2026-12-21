@@ -64,3 +64,18 @@ def test_saving_threshold_and_sorted():
 def test_invalid_coordinates_rejected():
     body = {"origin": {"lat": 999, "lng": 0}, "destination": {"lat": 0, "lng": 0}}
     assert client.post("/v1/routes/search", json=body).status_code == 422
+
+
+def test_같은_정류장에서_내리는_옵션은_하나로_합친다():
+    from app.route.schemas import BusLeg, RouteOption, TaxiLeg
+    from app.route.search_night_route import merge_same_alight
+
+    def opt(name, alight, fare, minutes):
+        taxi = TaxiLeg(from_name=alight, from_lat=0, from_lng=0, distance_m=1000, minutes=3, fare=6700, deeplink="")
+        bus = BusLeg(route_name=name, board="a", alight=alight, stops=5, minutes=minutes, fare=2500, wait_minutes=5, walk_m=50)
+        return RouteOption(kind="bus_taxi", total_fare=fare, total_minutes=minutes, saved=1000, bus=bus, taxi=taxi)
+
+    out = merge_same_alight([opt("N15", "수유시장", 9200, 60), opt("N16", "수유시장", 9200, 55), opt("N51", "돌곶이역", 13000, 70)])
+    assert [o.bus.alight for o in out] == ["수유시장", "돌곶이역"]
+    assert out[0].bus.route_name == "N16"          # 같은 요금이면 더 빠른 쪽
+    assert out[0].bus.also_routes == ["N15"]

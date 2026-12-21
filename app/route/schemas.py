@@ -21,6 +21,7 @@ class BusLeg(BaseModel):
     alight: str
     direction: str = ""  # 방면
     alight_note: str = ""  # 하차 지점이 택시 잡기 쉬운 이유
+    also_routes: list[str] = []  # 같은 정류장에 서는 다른 N버스(중복 옵션을 합친 것)
     stops: int
     minutes: int
     fare: int

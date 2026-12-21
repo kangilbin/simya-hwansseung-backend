@@ -111,6 +111,22 @@ def _best_bus_option(
     return best[1] if best else None
 
 
+def merge_same_alight(options: list[RouteOption]) -> list[RouteOption]:
+    """같은 정류장에서 내리는 옵션은 가장 싼 하나로 합치고, 나머지 노선 이름은 also_routes 에 남긴다."""
+    ordered = sorted(options, key=lambda o: (o.total_fare, o.total_minutes))
+    kept: dict[str, RouteOption] = {}
+    for opt in ordered:
+        bus = opt.bus
+        if bus is None:
+            continue
+        first = kept.get(bus.alight)
+        if first is None:
+            kept[bus.alight] = opt
+        elif first.bus is not None and bus.route_name not in first.bus.also_routes:
+            first.bus.also_routes.append(bus.route_name)
+    return list(kept.values())
+
+
 def search_night_route(
     origin: Place, dest: Place, depart_at: datetime | None, provider: BusProvider
 ) -> SearchResponse:
@@ -125,7 +141,7 @@ def search_night_route(
         opt = _best_bus_option(route, origin, dest, at, direct.fare, hubs)
         if opt:
             bus_options.append(opt)
-    bus_options.sort(key=lambda o: o.total_fare)
+    bus_options = merge_same_alight(bus_options)
     options = [
         RouteOption(
             kind="taxi", total_fare=direct.fare, total_minutes=direct.minutes, saved=0, taxi=direct
