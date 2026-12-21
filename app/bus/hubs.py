@@ -14,7 +14,14 @@ REASONS: list[tuple[re.Pattern[str], str]] = [
 ]
 # 주거지·시설 앞은 여러 노선이 서도 택시 잡기 어렵다 → 노선 수 예외에서 제외
 RESIDENTIAL = re.compile(r"아파트|빌라|맨션|주공|단지|빌리지|타운|주민센터|파출소|초등|중학|고등|학교|공원|입구$|IC|JC|대교|톨게이트|터널|고가|나들목|분기점")
-MULTI_ROUTE_MIN = 2  # N버스가 이 수 이상 서면 거점으로 본다
+# 아파트 단지·생활 시설 앞은 역 근처든 노선이 많든 택시 잡기 어렵다(이름에 역·터미널·교차로 등이 직접 들어가면 예외)
+APARTMENT = re.compile(
+    r"아파트|빌라|맨션|주공|단지|빌리지|타운|푸르지오|센트레빌|수자인|래미안|자이|힐스테이트|편한세상|아이파크"
+    r"|롯데캐슬|더샵|하이츠|팰리스|스위첸|위브|꿈에그린|트레지움|호반|캐슬"
+)
+FACILITY = re.compile(r"새마을금고|보훈회관|회관|문화원|경로당|어린이집|유치원|복지관|교회|성당|약수터|동사무소|예비군|사찰|보건지소|보건소|지소|지사|여고|여중|초교|고교|관리사무소|우체국|펌프장|빗물")
+NOT_HUB = re.compile(APARTMENT.pattern + "|" + FACILITY.pattern)
+MULTI_ROUTE_MIN = 8  # 버스(일반+심야)가 이 수 이상 서면 거점으로 본다. 노선 700여 개 기준(심야만 있을 때는 2~3)
 
 
 def build_index(routes: list[BusRoute]) -> dict[str, str]:
@@ -42,12 +49,14 @@ def build_index(routes: list[BusRoute]) -> dict[str, str]:
             if BANNED.search(s.name):
                 continue
             reason = next((msg for pat, msg in REASONS if pat.search(s.name)), None)
+            if reason is None and NOT_HUB.search(s.name):
+                continue
             if (
                 reason is None
                 and len(routes_at[s.id]) >= MULTI_ROUTE_MIN
                 and not RESIDENTIAL.search(s.name)
             ):
-                reason = "여러 심야버스가 서는 곳이라 택시 잡기 쉬워요"
+                reason = "여러 버스가 서는 곳이라 택시 잡기 쉬워요"
             if reason:
                 index[s.id] = reason
     return index

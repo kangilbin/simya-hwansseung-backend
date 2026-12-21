@@ -143,6 +143,11 @@ def search_night_route(
         if opt:
             bus_options.append(opt)
     bus_options = merge_same_alight(bus_options)
+    # 택시만 타는 것보다 비싸고 시간도 더 걸리면 고를 이유가 없다(절약액이 기준이 아니라 '모든 면에서 더 나쁜 것'만 제외)
+    bus_options = [
+        o for o in bus_options
+        if not (o.total_fare >= direct.fare and o.total_minutes >= direct.minutes)
+    ]
     options = [
         RouteOption(
             kind="taxi", total_fare=direct.fare, total_minutes=direct.minutes, saved=0, taxi=direct

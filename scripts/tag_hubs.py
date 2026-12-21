@@ -5,7 +5,7 @@
   ① 지하철역 반경 N m 이내  (--subway-csv: 전국도시철도역사정보표준데이터)
   ② 정류장 이름 키워드      (역·사거리·터미널·시장·병원 등 → 거점 / 차고지·아파트·마을 등 → 제외)
   ③ 정차 노선 수            (--min-routes 이상이면 거점. 심야버스(N) 데이터만 있을 때는 3, 전체 버스면 8 권장)
-사용: .venv/bin/python scripts/tag_hubs.py [--subway-csv 역사.csv] [--radius 300] [--min-routes 3] [--dry-run]
+사용: .venv/bin/python scripts/tag_hubs.py [--subway-csv 역사.csv] [--radius 150] [--min-routes 8] [--dry-run]
 """
 import argparse
 import asyncio
@@ -18,7 +18,7 @@ from pathlib import Path
 from sqlalchemy import func, select, update
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.bus.hubs import BANNED, REASONS, RESIDENTIAL  # noqa: E402
+from app.bus.hubs import BANNED, NOT_HUB, REASONS, RESIDENTIAL  # noqa: E402
 from app.core.geo import haversine_m  # noqa: E402
 from app.db import models as m  # noqa: E402
 from app.db import session as db  # noqa: E402
@@ -62,15 +62,12 @@ def near_station(lat: float, lng: float, stations, radius_m: int) -> bool:
     )
 
 
-APARTMENT = re.compile(r"아파트|빌라|맨션|주공|단지|빌리지|타운")
-
-
 def classify(name, lat, lng, n_routes, stations, radius_m, min_routes) -> tuple[bool | None, str]:
     """(True/False/None, 이유). False(외곽·골목)가 항상 먼저 — 아파트·차고지 앞은 역 근처여도 제외하지 않는 건 아래 순서 때문."""
     if BANNED.search(name):
         return False, "외곽·차고지"
-    # 아파트·빌라 단지 앞은 역 300m 안이어도 택시 잡기 쉬운 곳이 아니다(이름에 역이 직접 들어간 경우만 예외)
-    if APARTMENT.search(name) and not any(pat.search(name) for pat, _ in REASONS):
+    # 아파트·생활 시설 앞은 역 근처든 노선이 많든 제외(이름에 역·터미널·교차로 등이 직접 들어가면 예외)
+    if NOT_HUB.search(name) and not any(pat.search(name) for pat, _ in REASONS):
         return False, "주거지·시설 앞"
     if stations and near_station(lat, lng, stations, radius_m):
         return True, "역 앞이라 택시 잡기 쉬워요"
@@ -80,7 +77,7 @@ def classify(name, lat, lng, n_routes, stations, radius_m, min_routes) -> tuple[
     if RESIDENTIAL.search(name):
         return False, "주거지·시설 앞"
     if n_routes >= min_routes:
-        return True, "여러 심야버스가 서는 곳이라 택시 잡기 쉬워요"
+        return True, "여러 버스가 서는 곳이라 택시 잡기 쉬워요"
     return None, ""
 
 
@@ -114,7 +111,7 @@ async def main(a: argparse.Namespace) -> None:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--subway-csv")
-    ap.add_argument("--radius", type=int, default=300)
-    ap.add_argument("--min-routes", type=int, default=3)
+    ap.add_argument("--radius", type=int, default=150)
+    ap.add_argument("--min-routes", type=int, default=8)
     ap.add_argument("--dry-run", action="store_true")
     asyncio.run(main(ap.parse_args()))

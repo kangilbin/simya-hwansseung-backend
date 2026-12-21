@@ -69,13 +69,18 @@ def test_hub_rules():
 
     s = lambda i, n: Stop(i, n, 37.5, 127.0)  # noqa: E731
     r1 = BusRoute("1", "N1", 2500, (s("a", "양천공영차고지"), s("b", "강남역3번출구"), s("c", "OO아파트앞"), s("d", "신림사거리"), s("e", "XX센터앞"), s("f", "북인천IC")))
-    r2 = BusRoute("2", "N2", 2500, (s("e", "XX센터앞"), s("f", "북인천IC")))
-    idx = build_index([r1, r2])
+    from app.bus.hubs import MULTI_ROUTE_MIN
+
+    # XX센터앞 은 노선 수가 기준(MULTI_ROUTE_MIN)에 딱 맞게, 이름이 아파트·시설인 곳은 노선이 많아도 제외되는지 본다
+    others = [BusRoute(str(n), f"R{n}", 1500, (s("e", "XX센터앞"), s("f", "북인천IC"), s("g", "푸르지오앞"), s("h", "새마을금고"))) for n in range(2, MULTI_ROUTE_MIN + 1)]
+    idx = build_index([r1, *others])
     assert "a" not in idx            # 차고지 제외
     assert "b" in idx and "d" in idx # 역·교차로
     assert "c" not in idx            # 일반 정류장
     assert "e" in idx                # 여러 노선이 서는 곳
     assert "f" not in idx            # 여러 노선이 서도 IC는 제외
+    assert "g" not in idx and "h" not in idx  # 노선이 많아도 아파트 브랜드·생활 시설 앞은 제외
+    assert "e" not in build_index([r1, *others[:-1]])  # 노선 수가 기준에 못 미치면 거점 아님
 
 
 def test_운행시간이_1시간_미만인_노선은_추천에서_뺀다():
