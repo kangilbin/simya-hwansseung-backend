@@ -19,6 +19,7 @@ async def import_routes(session: AsyncSession, raw: list[dict]) -> int:
             interval_min=r.get("interval_min", 30),
             service_start_min=r.get("service_start_min", 23 * 60 + 30),
             service_end_min=r.get("service_end_min", 5 * 60),
+            kind=r.get("kind", "night"), route_type=r.get("route_type", ""),
         ))
         await session.execute(delete(RouteStopRow).where(RouteStopRow.route_id == r["id"]))
         for s in r["stops"]:
@@ -60,6 +61,7 @@ async def load_routes(session: AsyncSession) -> list[BusRoute]:
         BusRoute(
             id=r.id, name=r.name, fare=r.fare, interval_min=r.interval_min,
             service_start_min=r.service_start_min, service_end_min=r.service_end_min,
+            kind=r.kind, route_type=r.route_type,
             stops=tuple(by_route.get(r.id, [])),
         )
         for r in routes

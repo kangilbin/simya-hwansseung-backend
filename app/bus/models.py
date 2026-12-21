@@ -26,6 +26,8 @@ class BusRoute:
     interval_min: int = 30
     service_start_min: int = 23 * 60 + 30   # 운행 시작(분, 자정 기준)
     service_end_min: int = 5 * 60           # 운행 종료(익일)
+    kind: str = "night"                      # night(심야) / regular(일반)
+    route_type: str = ""
 
     @property
     def schedule_reliable(self) -> bool:

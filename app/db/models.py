@@ -14,6 +14,8 @@ class RouteRow(Base):
     interval_min: Mapped[int] = mapped_column(Integer, default=30)
     service_start_min: Mapped[int] = mapped_column(Integer)
     service_end_min: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(10), default="night")  # night(심야) / regular(일반)
+    route_type: Mapped[str] = mapped_column(String(10), default="")   # 서울 API routeType (간선·지선·마을·광역…)
 
 
 class StopRow(Base):
