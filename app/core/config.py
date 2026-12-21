@@ -22,6 +22,8 @@ _load_dotenv()
 SERVICE_KEY = os.environ.get("TAGO_SERVICE_KEY", "")
 GG_SERVICE_KEY = os.environ.get("GG_SERVICE_KEY") or SERVICE_KEY  # 경기도 버스노선 조회 (data.go.kr 계정 키 하나로 공통이라 따로 두지 않아도 됨)
 SEOUL_OPENAPI_KEY = os.environ.get("SEOUL_OPENAPI_KEY", "")  # 서울 열린데이터광장(지하철 막차)
+# 데이터 재로드 같은 관리 기능용 토큰. 비워 두면 관리 기능이 꺼진다.
+ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 NIGHT_ROUTES_JSON = _ROOT / "data" / "night_routes.json"
 
 # 기본은 SQLite 파일(설치·서버 불필요). PostgreSQL 로 옮길 땐 postgresql+psycopg://사용자:비번@호스트:포트/DB

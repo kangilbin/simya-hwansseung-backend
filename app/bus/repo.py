@@ -1,24 +1,27 @@
 """노선·정류장 저장소(DB). 검색 시에는 시작 시 메모리에 올린 데이터를 쓰고, DB 는 원본/편집/반경조회 용도."""
 from math import cos, radians
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.geo import haversine_m
 from app.db.models import RouteRow, RouteStopRow, StopRow
 
-from .models import BusRoute, Stop
+from .models import BusRoute, Stop, service_window
 
 
 async def import_routes(session: AsyncSession, raw: list[dict]) -> int:
     """스냅샷 형식(dict 리스트)을 DB 에 반영. 정류장의 is_major_hub/hub_note 덮어쓰기는 보존한다."""
     existing = {s.id: s for s in (await session.scalars(select(StopRow))).all()}
     for r in raw:
+        # 정류소별 막차를 받았다면 노선의 운행창도 거기서 유도한다(노선 API 의 시각은 기점 출발 기준이라 하류 정류소에서 어긋난다)
+        times = [(s["first_min"], s["last_min"]) for s in r["stops"] if s.get("first_min") is not None and s.get("last_min") is not None]
+        win = service_window(times)
         await session.merge(RouteRow(
             id=r["id"], name=r["name"], fare=r["fare"],
             interval_min=r.get("interval_min", 30),
-            service_start_min=r.get("service_start_min", 23 * 60 + 30),
-            service_end_min=r.get("service_end_min", 5 * 60),
+            service_start_min=win[0] if win else r.get("service_start_min", 23 * 60 + 30),
+            service_end_min=win[1] if win else r.get("service_end_min", 5 * 60),
             kind=r.get("kind", "night"), route_type=r.get("route_type", ""),
         ))
         await session.execute(delete(RouteStopRow).where(RouteStopRow.route_id == r["id"]))
@@ -35,10 +38,44 @@ async def import_routes(session: AsyncSession, raw: list[dict]) -> int:
             session.add(RouteStopRow(
                 route_id=r["id"], seq=seq, stop_id=s["id"],
                 direction=s.get("direction", ""), is_turn=bool(s.get("is_turn", False)),
+                first_min=s.get("first_min"), last_min=s.get("last_min"),
             ))
         await session.flush()
     await session.commit()
     return len(raw)
+
+
+async def prune_routes(session: AsyncSession, kind: str, keep_ids: set[str]) -> dict[str, int]:
+    """이번에 받은 목록(keep_ids)에 없는 같은 종류의 노선을 지우고, 어느 노선에도 속하지 않게 된 정류장도 지운다.
+    전체를 받았을 때만 호출해야 한다(일부만 받았을 때 호출하면 멀쩡한 노선이 지워진다)."""
+    old = set((await session.scalars(select(RouteRow.id).where(RouteRow.kind == kind))).all())
+    gone = old - keep_ids
+    if gone:
+        await session.execute(delete(RouteStopRow).where(RouteStopRow.route_id.in_(gone)))
+        await session.execute(delete(RouteRow).where(RouteRow.id.in_(gone)))
+    used = select(RouteStopRow.stop_id).distinct()
+    res = await session.execute(delete(StopRow).where(StopRow.id.not_in(used)))
+    await session.commit()
+    return {"routes": len(gone), "stops": res.rowcount or 0}
+
+
+async def recompute_windows(session: AsyncSession) -> int:
+    """저장된 정류소별 첫차·막차로 노선의 운행 시작·종료를 다시 계산한다(API 호출 없음)."""
+    rows = (await session.execute(
+        select(RouteStopRow.route_id, RouteStopRow.first_min, RouteStopRow.last_min)
+        .where(RouteStopRow.first_min.is_not(None), RouteStopRow.last_min.is_not(None))
+    )).all()
+    by: dict[str, list[tuple[int, int]]] = {}
+    for rid, f, l in rows:
+        by.setdefault(rid, []).append((f, l))
+    n = 0
+    for rid, times in by.items():
+        win = service_window(times)
+        if win:
+            await session.execute(update(RouteRow).where(RouteRow.id == rid).values(service_start_min=win[0], service_end_min=win[1]))
+            n += 1
+    await session.commit()
+    return n
 
 
 async def load_routes(session: AsyncSession) -> list[BusRoute]:
@@ -55,6 +92,7 @@ async def load_routes(session: AsyncSession) -> list[BusRoute]:
             Stop(
                 st.id, st.name, st.lat, st.lng, rs.direction, rs.is_turn,
                 st.is_major_hub, st.hub_note, st.auto_hub, st.auto_note,
+                rs.first_min, rs.last_min,
             )
         )
     return [

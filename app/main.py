@@ -8,6 +8,7 @@ from app.bus.provider import StaticBusProvider, set_provider
 from app.bus.repo import load_routes
 from app.db import models as _models  # noqa: F401  (테이블 등록)
 from app.db import session as db
+from app.admin import router as admin_router
 from app.bus.router import router as bus_router
 from app.place.router import router as place_router
 from app.route.router import router as route_router
@@ -17,8 +18,7 @@ async def lifespan(app: FastAPI):
     async with httpx.AsyncClient() as client:
         app.state.http = client
         if db.engine is not None:
-            async with db.engine.begin() as conn:
-                await conn.run_sync(db.Base.metadata.create_all)  # 개발용. 운영은 Alembic 마이그레이션
+            await db.init_schema()  # 테이블 생성 + 빠진 컬럼 보정(SQLite). 운영 PostgreSQL 은 Alembic
             async for s in db.get_session():  # 노선·정류장을 메모리에 올려 검색은 DB 조회 없이 처리
                 routes = await load_routes(s)
                 if routes:
@@ -33,6 +33,7 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 app.include_router(route_router)
 app.include_router(place_router)
 app.include_router(bus_router)
+app.include_router(admin_router)
 
 
 @app.get("/health")

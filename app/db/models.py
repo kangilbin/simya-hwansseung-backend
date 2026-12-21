@@ -43,3 +43,5 @@ class RouteStopRow(Base):
     stop_id: Mapped[str] = mapped_column(ForeignKey("bus_stops.id"), index=True)
     direction: Mapped[str] = mapped_column(String(80), default="")
     is_turn: Mapped[bool] = mapped_column(Boolean, default=False)
+    first_min: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 이 정류소 첫차(분)
+    last_min: Mapped[int | None] = mapped_column(Integer, nullable=True)   # 이 정류소 막차(분)

@@ -14,6 +14,35 @@ class Stop:
     hub_note: str = ""
     auto_hub: bool | None = None   # 스크립트가 자동 판별한 거점 여부
     auto_note: str = ""
+    first_min: int | None = None   # 이 정류소의 첫차 시각(자정 기준 분, 0~1439). 모르면 None
+    last_min: int | None = None    # 이 정류소의 막차 시각(분). 자정을 넘기면 first 보다 작을 수 있다
+
+
+def in_window(first: int, last: int, minute: int) -> bool:
+    """[first, last] 시간창에 minute 이 들어가는가. 자정을 넘기는 창(예: 23:40~04:10)도 처리한다."""
+    if first <= last:
+        return first <= minute <= last
+    return minute >= first or minute <= last
+
+
+def service_window(times: list[tuple[int, int]]) -> tuple[int, int] | None:
+    """정류소별 (첫차, 막차) 목록에서 노선 전체의 운행 시작·종료(분)를 구한다. 가장 이른 첫차~가장 늦은 막차."""
+    if not times:
+        return None
+    # 시각은 원형(24시간)이라, 모든 정류소의 [첫차, 막차]를 덮는 가장 짧은 구간의 시작점을 고른다.
+    # (심야 노선은 첫차도 자정을 넘기는 정류소가 있어 단순 최솟값을 쓰면 시작이 00:00 으로 잘못 나온다)
+    best: tuple[int, int] | None = None
+    for s in {f for f, _ in times}:
+        length = 0
+        for f, l in times:
+            fr = (f - s) % 1440
+            lr = (l - s) % 1440
+            if lr < fr:
+                lr += 1440
+            length = max(length, lr)
+        if best is None or length < best[1]:
+            best = (s, length)
+    return best[0], (best[0] + best[1]) % 1440
 
 
 @dataclass(frozen=True)

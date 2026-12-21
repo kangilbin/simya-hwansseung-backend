@@ -60,6 +60,21 @@ class StaticBusProvider:
 _cached: BusProvider | None = None
 
 
+async def reload_from_db() -> int:
+    """DB 의 최신 노선을 읽어 메모리의 노선을 교체한다. 읽다가 실패하면 기존 데이터를 그대로 쓴다(예외는 호출자에게 전달)."""
+    from app.bus.repo import load_routes
+    from app.db import session as db
+    from app.route.search_night_route import clear_hub_cache
+
+    async for s in db.get_session():
+        routes = await load_routes(s)
+    if not routes:
+        raise RuntimeError("DB 에 노선이 없어 교체하지 않았습니다")
+    set_provider(StaticBusProvider(routes))  # 교체는 마지막에 한 번에
+    clear_hub_cache()
+    return len(routes)
+
+
 def set_provider(p: BusProvider | None) -> None:
     global _cached
     _cached = p

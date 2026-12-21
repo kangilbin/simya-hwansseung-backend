@@ -3,7 +3,7 @@ from datetime import datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from app.bus.models import BusRoute
+from app.bus.models import BusRoute, in_window
 from app.bus.hubs import build_index
 from app.bus.provider import BusProvider
 from app.core.geo import haversine_m, road_distance_m
@@ -39,6 +39,10 @@ def _taxi_leg(name: str, a_lat: float, a_lng: float, dest: Place, at: datetime) 
 _hub_cache: dict[int, dict[str, str]] = {}
 
 
+def clear_hub_cache() -> None:
+    _hub_cache.clear()
+
+
 def _hubs(provider: BusProvider) -> dict[str, str]:
     key = id(provider)
     if key not in _hub_cache:
@@ -64,6 +68,11 @@ def _best_bus_option(
     best: tuple[float, RouteOption] | None = None
     for board_i, walk in boards:
         walk_min = round(walk / WALK_M_PER_MIN)
+        board = stops[board_i]
+        if board.first_min is not None and board.last_min is not None:
+            # 걸어서 이 정류소에 닿는 시각에 이미 막차가 지났거나 첫차 전이면 탈 수 없다
+            if not in_window(board.first_min, board.last_min, (at.hour * 60 + at.minute + walk_min) % 1440):
+                continue
         last = min(len(stops), board_i + 1 + MAX_RIDE_STOPS)
         for j in range(board_i + 1, last):
             ride_min = round((j - board_i) * route.avg_stop_minutes)
