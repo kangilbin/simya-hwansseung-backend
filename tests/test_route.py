@@ -111,3 +111,21 @@ def test_버스_구간에_지도용_좌표가_포함된다():
     assert len(bus["path"]) == bus["stops"] + 1                      # 승차~하차 정류장 좌표
     assert [bus["board_lat"], bus["board_lng"]] == bus["path"][0]
     assert [bus["alight_lat"], bus["alight_lng"]] == bus["path"][-1]
+
+
+def test_시계외_할증은_서울_경계를_넘을_때만_20퍼센트_더한다():
+    from app.core.region import in_seoul
+    day = datetime(2026, 1, 1, 14)
+    base = estimate_fare(20_000, day)
+    assert estimate_fare(20_000, day, cross_city=True) > base
+    assert abs(estimate_fare(20_000, day, cross_city=True) / base - 1.2) < 0.03
+    night = datetime(2026, 1, 1, 23, 30)   # 심야 40% + 시계외 20% = 60%
+    assert abs(estimate_fare(20_000, night, cross_city=True) / base - 1.6) < 0.03
+    assert in_seoul(37.4979, 127.0276) and in_seoul(37.4350, 126.9040)       # 강남역, 석수역
+    assert not in_seoul(37.5392, 127.2148) and not in_seoul(37.4760, 126.8680)  # 하남시청, 광명 철산
+
+
+def test_도로거리_보정은_짧은_거리일수록_크다():
+    from app.core.geo import circuity
+    assert circuity(2_000) == 1.37 and circuity(20_000) == 1.22
+    assert circuity(2_000) > circuity(7_000) > circuity(20_000)

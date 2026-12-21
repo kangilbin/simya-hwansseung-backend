@@ -19,10 +19,13 @@ def night_multiplier(at: datetime) -> float:
     return 1.0
 
 
-def estimate_fare(distance_m: float, at: datetime) -> int:
+OUT_OF_CITY_SURCHARGE = 0.2   # 시계외 할증: 서울 시계를 넘어 운행할 때 20%(심야 할증과 합산)
+
+
+def estimate_fare(distance_m: float, at: datetime, cross_city: bool = False) -> int:
     extra = max(0.0, distance_m - BASE_DISTANCE_M)
     fare = BASE_FARE + (extra / STEP_M) * STEP_FARE
-    fare *= night_multiplier(at)
+    fare *= night_multiplier(at) + (OUT_OF_CITY_SURCHARGE if cross_city else 0.0)
     return int(round(fare / 100.0)) * 100  # 100원 단위
 
 

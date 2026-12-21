@@ -7,6 +7,7 @@ from app.bus.models import BusRoute, in_window
 from app.bus.hubs import NO_STOP, alight_note, build_index
 from app.bus.provider import BusProvider
 from app.core.geo import haversine_m, road_distance_m
+from app.core.region import in_seoul
 from app.taxi.fare import estimate_fare, estimate_minutes, night_multiplier
 
 from .schemas import BusLeg, Place, RouteOption, SearchResponse, TaxiLeg
@@ -39,7 +40,7 @@ def _taxi_leg(name: str, a_lat: float, a_lng: float, dest: Place, at: datetime, 
         from_lng=a_lng,
         distance_m=int(d),
         minutes=estimate_minutes(d),
-        fare=estimate_fare(d, at),
+        fare=estimate_fare(d, at, cross_city=in_seoul(a_lat, a_lng) != in_seoul(dest.lat, dest.lng)),
         deeplink=link + f"&dest_name={quote(dest.name)}",
     )
 
