@@ -68,3 +68,24 @@ def test_shrink_guard_and_summary():
     bad = {f"r{i}": _raw(f"r{i}", str(i), "regular", 1400) for i in range(50)}
     _, warns = summarize(old, bad)
     assert any("노선이" in w for w in warns)
+
+
+def test_갱신_계획은_새것_바뀐것_오래된것만_고른다():
+    from datetime import datetime, timedelta
+    from incremental import make_plan
+    now = datetime(2026, 12, 21)
+    old_at = (now - timedelta(days=40)).isoformat()
+    new_at = (now - timedelta(days=3)).isoformat()
+    targets = {"a": "s1", "b": "s2x", "c": "s3", "d": "s4", "e": "s5"}   # e 는 새 노선
+    state = {"a": {"sig": "s1", "at": new_at}, "b": {"sig": "s2", "at": new_at},
+             "c": {"sig": "s3", "at": old_at}, "d": {"sig": "s4", "at": new_at}}
+    plan = make_plan(targets, state, set(), now, budget=5, max_age_days=30)
+    assert plan == [("e", "new"), ("b", "changed"), ("c", "stale")]       # a·d 는 그대로 둔다(호출 없음)
+    assert make_plan(targets, state, set(), now, budget=0, max_age_days=30) == [("e", "new"), ("b", "changed")]
+
+
+def test_상태가_없어도_DB에_있는_노선은_다시_받지_않는다():
+    from datetime import datetime
+    from incremental import make_plan
+    plan = make_plan({"a": "x", "b": "y"}, {}, {"a"}, datetime(2026, 12, 21))
+    assert plan == [("b", "new")]

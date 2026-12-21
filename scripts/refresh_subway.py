@@ -1,8 +1,11 @@
 """지하철 열차시간표(서울교통공사_열차시간표 getTrainSch)를 받아 '지하철 노선'으로 DB 에 반영한다.
 
-  .venv/bin/python scripts/refresh_subway.py             # 받기(노선 단위 묶음 호출, 약 200회) → DB 반영 → 거점 태깅
+  .venv/bin/python scripts/refresh_subway.py             # 바뀐 노선만 받기 → DB 반영 → 거점 태깅
   .venv/bin/python scripts/refresh_subway.py --dry-run   # 받기·변환만, DB 는 건드리지 않음
-  옵션: --restart(받아 둔 것 버림)  --server URL(반영 후 서버 재로드)
+  옵션: --full(전부 다시 받기)  --max-age D(캐시를 믿는 최대 일수, 기본 30)  --server URL(반영 후 서버 재로드)
+
+호출을 줄이는 방식: 노선·방향(68곳)마다 '전체 건수'만 1회 확인해서(numOfRows=1) 캐시와 같고 max-age 이내면 캐시를 그대로 쓴다.
+  건수가 달라졌거나(시간표 개편) 캐시가 오래됐을 때만 그 노선·방향을 다시 받는다. 시간표가 그대로면 약 68회, 처음 전체는 약 200회.
 
 - 열차마다 지나는 역과 시각이 있어서, 같은 역 순서를 가진 열차를 하나의 '노선'으로 묶는다(예: 1호선 인천→동묘앞행).
   덕분에 '막차가 구로까지만 가는' 경우도 노선별 막차로 정확히 구분된다. 정류장(역) 사이 시간도 실제 시간표에서 계산한다.
@@ -51,16 +54,41 @@ def day_min(t: str | None) -> int | None:
     return (h + 24 if h < 4 else h) * 60 + m
 
 
-def fetch_line(c: httpx.Client, line: str, ud: str, today: str, force: bool) -> list[dict]:
+def _query(line: str, ud: str, today: str, page: int, size: int) -> str:
+    return (f"{URL}?serviceKey={config.SERVICE_KEY}&dataType=JSON&pageNo={page}&numOfRows={size}&tmprTmtblYn=N"
+            f"&upbdnbSe={quote(ud)}&wkndSe={quote(WEEKDAY)}&lineNm={quote(line)}&searchDt={quote(today + 'T12:00:00')}")
+
+
+def probe_total(c: httpx.Client, line: str, ud: str, today: str) -> int:
+    """전체 건수만 확인한다(호출 1회)."""
+    r = c.get(_query(line, ud, today, 1, 1), timeout=60)
+    if r.status_code != 200:
+        raise RuntimeError(f"{line} {ud}: HTTP {r.status_code} {r.text[:100]}")
+    return int(((r.json().get("response") or {}).get("body") or {}).get("totalCount", 0) or 0)
+
+
+def fetch_line(c: httpx.Client, line: str, ud: str, today: str, full: bool, max_age: int, stats: dict) -> list[dict]:
     RAW.mkdir(exist_ok=True)
     f = RAW / f"{line}-{ud}.json"
-    if f.exists() and not force:
-        return json.loads(f.read_text())
+    if f.exists() and not full:
+        cached = json.loads(f.read_text())
+        if isinstance(cached, list) and (datetime.now().timestamp() - f.stat().st_mtime) < 2 * 86400:
+            # 이전 형식(목록만 저장)이 최근 것이면 건수만 확인해 새 형식으로 바꾼다(전체를 다시 받지 않는다)
+            stats["calls"] += 1
+            cached = {"total": probe_total(c, line, ud, today),
+                      "fetched": datetime.fromtimestamp(f.stat().st_mtime).isoformat(timespec="seconds"), "rows": cached}
+            f.write_text(json.dumps(cached, ensure_ascii=False))
+        if isinstance(cached, dict) and cached.get("total") is not None:  # 이전 형식(목록만 저장)은 건수를 몰라 한 번 다시 받는다
+            age = (datetime.now() - datetime.fromisoformat(cached["fetched"])).days
+            stats["calls"] += 1
+            if age <= max_age and probe_total(c, line, ud, today) == cached["total"]:
+                stats["reused"] += 1
+                return cached["rows"]
     rows, page = [], 1
+    total = 0
     while True:
-        q = (f"serviceKey={config.SERVICE_KEY}&dataType=JSON&pageNo={page}&numOfRows=1000&tmprTmtblYn=N"
-             f"&upbdnbSe={quote(ud)}&wkndSe={quote(WEEKDAY)}&lineNm={quote(line)}&searchDt={quote(today + 'T12:00:00')}")
-        r = c.get(f"{URL}?{q}", timeout=90)
+        r = c.get(_query(line, ud, today, page, 1000), timeout=90)
+        stats["calls"] += 1
         if r.status_code != 200:
             raise RuntimeError(f"{line} {ud} p{page}: HTTP {r.status_code} {r.text[:100]}")
         body = (r.json().get("response") or {}).get("body") or {}
@@ -72,7 +100,8 @@ def fetch_line(c: httpx.Client, line: str, ud: str, today: str, force: bool) -> 
             break
         page += 1
         time.sleep(0.1)
-    f.write_text(json.dumps(rows, ensure_ascii=False))
+    stats["fetched"] += 1
+    f.write_text(json.dumps({"total": total, "fetched": datetime.now().isoformat(timespec="seconds"), "rows": rows}, ensure_ascii=False))
     return rows
 
 
@@ -144,7 +173,8 @@ def build_routes(rows_by_key: dict[tuple[str, str], list[dict]]) -> tuple[dict[s
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--restart", action="store_true")
+    ap.add_argument("--full", action="store_true")
+    ap.add_argument("--max-age", type=int, default=30)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--server")
     a = ap.parse_args()
@@ -153,17 +183,19 @@ def main() -> int:
         return 1
     today = datetime.now().strftime("%Y-%m-%d")
     rows_by_key = {}
+    stats = {"calls": 0, "reused": 0, "fetched": 0}
     with httpx.Client() as c:
         for line in LINES:
             for ud in DIRECTIONS:
                 try:
-                    rows = fetch_line(c, line, ud, today, a.restart)
+                    rows = fetch_line(c, line, ud, today, a.full, a.max_age, stats)
                 except (RuntimeError, httpx.HTTPError) as e:
                     print(f"  ! {line} {ud}: {str(e)[:100]}\n받은 것은 data/subway_rows 에 저장돼 있어요. 다시 실행하면 이어받습니다.")
                     return 3
                 if rows:
                     rows_by_key[(line, ud)] = rows
                     print(f"  {line} {ud}: {len(rows)}행")
+    print(f"\n호출 {stats['calls']}회: 캐시 재사용 {stats['reused']}곳 / 새로 받음 {stats['fetched']}곳")
     routes, st = build_routes(rows_by_key)
     OUT.write_text(json.dumps(routes, ensure_ascii=False))
     print(f"\n열차 {st['trains']}대 → 노선 {st['patterns']}개, 역 {len(st['stations'])}곳 중 좌표 맞춤 {len(st['matched'])}곳")

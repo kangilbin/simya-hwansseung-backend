@@ -1,11 +1,13 @@
 """경기도 버스(경기도_버스노선 조회 v2)를 받아 DB 에 반영한다. 서울 데이터(refresh_data.py)와 별도로, 같은 방식으로 돈다.
 
-  .venv/bin/python scripts/refresh_gyeonggi.py              # 받은 만큼 DB 에 반영(끊겨도 다시 실행하면 이어받음)
-  .venv/bin/python scripts/refresh_gyeonggi.py --dry-run    # 받기만 하고 DB 는 건드리지 않음
-  옵션: --limit N  --restart(처음부터)  --force  --server URL(반영 후 서버 재로드)
+  .venv/bin/python scripts/refresh_gyeonggi.py              # 새·바뀐·오래된 노선만 받아 DB 에 반영(끊겨도 다시 실행하면 이어받음)
+  .venv/bin/python scripts/refresh_gyeonggi.py --dry-run    # 무엇을 받을지만 보고 DB 는 건드리지 않음
+  옵션: --full(전부 다시)  --budget N(오래된 노선을 돌려가며 다시 받는 수, 기본 60)  --max-age D(기본 30일)
+        --limit N  --restart(받아 둔 것 버림)  --force  --server URL(반영 후 서버 재로드)
 
-- 노선 목록은 keyword=* 한 번으로 전체(약 3,200개). 노선마다 상세(첫차·막차)·정류장 2번씩 호출한다.
-- 개발계정 한도(기능당 하루 1,000회)에 걸리면 멈춘다. 다음 날 다시 실행하면 남은 노선만 받는다.
+- 노선 목록은 keyword=* 한 번(1회)으로 전체(약 3,200개). 이 목록으로 신설·폐지·변경을 감지한다.
+- 받는 대상: 새 노선 → 목록 정보가 바뀐 노선 → 오래된 노선 일부. 노선마다 상세·정류장 2번씩 호출한다. 나머지는 호출하지 않는다.
+- 개발계정 한도(기능당 하루 1,000회)에 걸리면 멈춘다. 다음 날 다시 실행하면 남은 노선만 받는다(처음 전체를 받는 동안).
 - 우선순위: 광역·직행좌석·공항·좌석·일반 시내 → 마을·농어촌. 받은 노선은 바로 검색에 쓰인다.
 - 정류소별 막차는 API 가 주지 않아 '노선의 상행/하행 첫차·막차 + 정류장 순번×2.2분'으로 추정한다(서울 버스처럼 실측값이 아님).
 - 노선·정류장 id 는 서울 것과 겹치지 않게 'G' 를 붙인다.
@@ -23,12 +25,14 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app.core import config  # noqa: E402
-from refresh_data import backup_db, reload_server, summarize, tag_hubs  # noqa: E402
+from incremental import load_state, make_plan, save_state, signature  # noqa: E402
+from refresh_data import backup_db, db_snapshot, reload_server, summarize, tag_hubs  # noqa: E402
 
 BASE = "https://apis.data.go.kr/6410000/busrouteservice/v2"
 DATA = Path(__file__).resolve().parents[1] / "data"
 INDEX = DATA / "gg_route_index.json"
 STAGING = DATA / "gg_routes.json"
+STATE = DATA / "refresh_state_gg.json"
 VERSION = DATA / "data_version_gg.json"
 STOP_MIN = 2.2  # 정류장 사이 평균 분(서울과 같은 추정값)
 ERROR_STREAK_LIMIT = 3
@@ -98,6 +102,9 @@ def main() -> int:
     ap.add_argument("--limit", type=int)
     ap.add_argument("--restart", action="store_true")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--full", action="store_true")
+    ap.add_argument("--budget", type=int, default=60)
+    ap.add_argument("--max-age", type=int, default=30)
     ap.add_argument("--server")
     a = ap.parse_args()
     if not config.SERVICE_KEY:
@@ -112,10 +119,26 @@ def main() -> int:
             print(f"노선 목록 호출 실패: {e}")
             return 2
         INDEX.write_text(json.dumps(index, ensure_ascii=False))
-        targets = sorted((r for r in index if r.get("routeTypeName") in PRIORITY),
-                         key=lambda r: PRIORITY.index(r["routeTypeName"]))
-        todo = [r for r in targets if f"G{r['routeId']}" not in routes]
-        print(f"경기 노선 {len(index)}개 중 대상 {len(targets)}개, 받은 것 {len(targets) - len(todo)}개, 남은 것 {len(todo)}개")
+        by_id = {f"G{r['routeId']}": r for r in index if r.get("routeTypeName") in PRIORITY}
+        sigs = {gid: signature(r.get("routeName"), r.get("routeTypeName"), r.get("startStationName"), r.get("endStationName"), r.get("regionName"))
+                for gid, r in by_id.items()}
+        state = {} if a.restart else load_state(STATE)
+        now = datetime.now()
+        if a.full:
+            plan = [(gid, "full") for gid in by_id]
+        else:
+            plan = make_plan(sigs, state, set(routes), now, budget=a.budget, max_age_days=a.max_age)
+        # 새 노선은 유형 우선순위대로(광역 먼저) 받는다
+        plan.sort(key=lambda t: (t[1] != "new", PRIORITY.index(by_id[t[0]]["routeTypeName"])))
+        why = {k: sum(1 for _, w in plan if w == k) for k in ("new", "changed", "stale", "full")}
+        gone = [gid for gid in routes if gid not in by_id]
+        print(f"경기 노선 {len(index)}개 중 대상 {len(by_id)}개 (DB·받아 둔 것 {len(routes)}개, 폐지 {len(gone)}개)")
+        print(f"받을 노선 {len(plan)}개: 새 {why['new']} / 바뀐 {why['changed']} / 오래된 {why['stale']}" + (f" / 전체 {why['full']}" if why["full"] else "")
+              + f"  → 예상 호출 약 {len(plan) * 2 + 1}회 (전체를 받으면 약 {len(by_id) * 2 + 1}회)")
+        if a.dry_run:
+            print("\n(--dry-run: 받지 않았고 DB 에도 반영하지 않았습니다)")
+            return 0
+        todo = [by_id[gid] for gid, _ in plan]
         errs = done = 0
         stopped = False
         for r in (todo[: a.limit] if a.limit else todo):
@@ -143,6 +166,7 @@ def main() -> int:
                 continue
             if route:
                 routes[route["id"]] = route
+                state[route["id"]] = {"sig": sigs[route["id"]], "at": now.isoformat()}
             else:
                 skipped.add(str(r["routeId"]))
             done += 1
@@ -150,15 +174,22 @@ def main() -> int:
                 STAGING.write_text(json.dumps(routes, ensure_ascii=False))
                 print(f"  이번에 {done}개 받음 (누적 {len(routes)})")
             time.sleep(0.12)
+    complete_index = bool(by_id)
+    if not stopped:  # 목록에서 사라진 노선은 정리한다(중단 없이 목록을 정상으로 받았을 때만)
+        for gid in gone:
+            routes.pop(gid, None)
+            state.pop(gid, None)
     STAGING.write_text(json.dumps(routes, ensure_ascii=False))
+    save_state(STATE, state)
     print(f"누적 {len(routes)}개 노선 (이번 실행 {done}개, 시각·정류장이 없어 제외 {len(skipped)}개)")
-    if a.dry_run or a.limit and not routes:
+    if a.dry_run or (a.limit and not routes):
         return 0
-    from refresh_data import db_snapshot  # noqa: E402
-    old = db_snapshot()
-    gg_old = {k: v for k, v in old["routes"].items() if k.startswith("G")}
-    lines, _ = summarize({"routes": gg_old, "stops": 0}, routes)
-    print("\n[변경 요약(경기)]\n" + "\n".join(lines[:1] + lines[2:]))
+    old = db_snapshot("G")
+    if old["routes"] and len(by_id) < len(old["routes"]) * 0.8 and not a.force:
+        print("노선 목록이 20% 넘게 줄어 이상 데이터로 보고 DB 를 건드리지 않았습니다(--force 로 무시).")
+        return 4
+    lines, _ = summarize(old, routes)
+    print("\n[변경 요약(경기)]\n" + "\n".join(lines))
     bk = backup_db()
     print(f"DB 백업: {bk.name if bk else '없음'}")
     from app.bus.repo import import_routes, prune_routes
@@ -169,7 +200,7 @@ def main() -> int:
         await db.init_schema()
         async for s in db.get_session():
             await import_routes(s, list(routes.values()))
-            if not stopped and done == len(todo):  # 전부 받았을 때만 사라진 노선을 지운다
+            if not stopped and complete_index:  # 목록에서 사라진 경기 노선을 지운다
                 await prune_routes(s, "regular", set(routes), id_prefix="G")
         await db.engine.dispose()
     asyncio.run(apply())
