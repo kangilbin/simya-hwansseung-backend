@@ -13,7 +13,9 @@ from .schemas import BusLeg, Place, RouteOption, SearchResponse, TaxiLeg
 
 MAX_WALK_M = 800        # 승차 정류장까지 허용 도보
 WALK_M_PER_MIN = 70
-TIME_VALUE_WON_PER_MIN = 20   # 하차 지점 선택 시 시간의 금전 환산(분당)
+# 정렬 기준별 가중치 (요금 가중, 분 가중). 하차 지점 선택과 최종 정렬에 같이 쓴다.
+#  추천: 시간도 분당 20원으로 환산 / 최소비용: 요금 우선(시간은 동점 가르기) / 최단시간: 시간 우선(요금은 동점 가르기)
+SORT_WEIGHTS = {"recommended": (1.0, 20.0), "cheapest": (1.0, 0.01), "fastest": (0.0001, 1.0)}
 MAX_RIDE_MIN = 100      # 버스 탑승 상한
 MAX_RIDE_STOPS = 80
 MAX_BUS_OPTIONS = 5     # 화면에 보여줄 버스 환승안 수
@@ -52,7 +54,7 @@ def _hubs(provider: BusProvider) -> dict[str, str]:
 
 def _best_bus_option(
     route: BusRoute, origin: Place, dest: Place, at: datetime, taxi_only_fare: int,
-    hubs: dict[str, str],
+    hubs: dict[str, str], weights: tuple[float, float] = SORT_WEIGHTS["recommended"],
 ) -> RouteOption | None:
     stops = route.stops
     # 승차 후보: 도보 한도 내 모든 정류장 (노선이 왕복 순환 목록이라 가장 가까운 1곳만 보면 안 된다)
@@ -93,7 +95,7 @@ def _best_bus_option(
                     break
                 continue
             minutes = walk_min + wait + ride_min + leg.minutes
-            score = total + minutes * TIME_VALUE_WON_PER_MIN  # 시간도 비용으로 환산
+            score = total * weights[0] + minutes * weights[1]
             if best is None or score < best[0]:
                 best = (
                     score,
@@ -122,9 +124,9 @@ def _best_bus_option(
     return best[1] if best else None
 
 
-def merge_same_alight(options: list[RouteOption]) -> list[RouteOption]:
-    """같은 정류장에서 내리는 옵션은 가장 싼 하나로 합치고, 나머지 노선 이름은 also_routes 에 남긴다."""
-    ordered = sorted(options, key=lambda o: (o.total_fare, o.total_minutes))
+def merge_same_alight(options: list[RouteOption], weights: tuple[float, float] = SORT_WEIGHTS["recommended"]) -> list[RouteOption]:
+    """같은 정류장에서 내리는 옵션은 기준에 가장 맞는 하나로 합치고, 나머지 노선 이름은 also_routes 에 남긴다."""
+    ordered = sorted(options, key=lambda o: o.total_fare * weights[0] + o.total_minutes * weights[1])
     kept: dict[str, RouteOption] = {}
     for opt in ordered:
         bus = opt.bus
@@ -139,9 +141,10 @@ def merge_same_alight(options: list[RouteOption]) -> list[RouteOption]:
 
 
 def search_night_route(
-    origin: Place, dest: Place, depart_at: datetime | None, provider: BusProvider
+    origin: Place, dest: Place, depart_at: datetime | None, provider: BusProvider, sort: str = "recommended"
 ) -> SearchResponse:
     at = depart_at or datetime.now(KST)
+    weights = SORT_WEIGHTS.get(sort, SORT_WEIGHTS["recommended"])
 
     direct = _taxi_leg(origin.name or "출발지", origin.lat, origin.lng, dest, at)
     hubs = _hubs(provider)
@@ -149,23 +152,24 @@ def search_night_route(
     for route in provider.night_routes():
         if not route.is_running(at):
             continue
-        opt = _best_bus_option(route, origin, dest, at, direct.fare, hubs)
+        opt = _best_bus_option(route, origin, dest, at, direct.fare, hubs, weights)
         if opt:
             bus_options.append(opt)
-    bus_options = merge_same_alight(bus_options)
+    bus_options = merge_same_alight(bus_options, weights)
     # 택시만 타는 것보다 비싸고 시간도 더 걸리면 고를 이유가 없다(절약액이 기준이 아니라 '모든 면에서 더 나쁜 것'만 제외)
     bus_options = [
         o for o in bus_options
         if not (o.total_fare >= direct.fare and o.total_minutes >= direct.minutes)
     ]
+    # 기준에 맞는 상위 5개를 고른 뒤, 택시 단독안과 함께 같은 기준으로 정렬한다
+    bus_options.sort(key=lambda o: o.total_fare * weights[0] + o.total_minutes * weights[1])
     options = [
         RouteOption(
             kind="taxi", total_fare=direct.fare, total_minutes=direct.minutes, saved=0, taxi=direct
         ),
         *bus_options[:MAX_BUS_OPTIONS],
     ]
-
-    options.sort(key=lambda o: o.total_fare)
+    options.sort(key=lambda o: o.total_fare * weights[0] + o.total_minutes * weights[1])
     in_service = any(r.is_running(at) for r in provider.night_routes())
     return SearchResponse(
         options=options, night_surcharge=night_multiplier(at), bus_in_service=in_service

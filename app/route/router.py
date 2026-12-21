@@ -10,4 +10,4 @@ router = APIRouter(prefix="/v1/routes", tags=["route"])
 
 @router.post("/search", response_model=SearchResponse)
 async def search(req: SearchRequest, provider: BusProvider = Depends(get_provider)):
-    return search_night_route(req.origin, req.destination, req.depart_at, provider)
+    return search_night_route(req.origin, req.destination, req.depart_at, provider, req.sort)

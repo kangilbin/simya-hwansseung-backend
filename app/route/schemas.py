@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -13,6 +14,7 @@ class SearchRequest(BaseModel):
     origin: Place
     destination: Place
     depart_at: datetime | None = None  # 없으면 서버 현재 시각(KST)
+    sort: Literal["recommended", "cheapest", "fastest"] = "recommended"  # 추천 / 최소비용 / 최단시간
 
 
 class BusLeg(BaseModel):

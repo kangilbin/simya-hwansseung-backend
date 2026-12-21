@@ -81,3 +81,12 @@ def test_같은_정류장에서_내리는_옵션은_하나로_합친다():
     assert [o.bus.alight for o in out] == ["수유시장", "돌곶이역"]
     assert out[0].bus.route_name == "N16"          # 같은 요금이면 더 빠른 쪽
     assert out[0].bus.also_routes == ["N15"]
+
+
+def test_정렬_기준별로_각자의_기준으로_정렬된다():
+    base = {**GANGNAM_GURO, "depart_at": "2026-12-18T00:30:00"}
+    cheap = client.post("/v1/routes/search", json={**base, "sort": "cheapest"}).json()["options"]
+    fast = client.post("/v1/routes/search", json={**base, "sort": "fastest"}).json()["options"]
+    assert [o["total_fare"] for o in cheap] == sorted(o["total_fare"] for o in cheap)
+    assert [o["total_minutes"] for o in fast] == sorted(o["total_minutes"] for o in fast)
+    assert client.post("/v1/routes/search", json={**base, "sort": "weird"}).status_code == 422
