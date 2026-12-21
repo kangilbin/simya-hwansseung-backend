@@ -53,12 +53,14 @@ def test_far_origin_excludes_bus():
     assert kinds == ["taxi"]
 
 
-def test_saving_threshold_and_sorted():
+def test_bus_options_get_closer_and_sorted():
     r = client.post("/v1/routes/search", json={**GANGNAM_GURO, "depart_at": "2026-12-18T00:30:00"})
     opts = r.json()["options"]
     fares = [o["total_fare"] for o in opts]
     assert fares == sorted(fares)
-    assert all(o["saved"] >= 1000 for o in opts if o["kind"] == "bus_taxi")
+    taxi_only = next(o for o in opts if o["kind"] == "taxi")
+    # 절약액이 아니라 '목적지에 가까워지는가'가 기준: 버스 후 택시 구간이 택시만 탈 때보다 싸야 한다
+    assert all(o["taxi"]["fare"] < taxi_only["total_fare"] for o in opts if o["kind"] == "bus_taxi")
 
 
 def test_invalid_coordinates_rejected():

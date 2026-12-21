@@ -13,11 +13,10 @@ from .schemas import BusLeg, Place, RouteOption, SearchResponse, TaxiLeg
 
 MAX_WALK_M = 800        # 승차 정류장까지 허용 도보
 WALK_M_PER_MIN = 70
-MIN_SAVING = 1000       # 이보다 못 아끼면 추천하지 않음
 TIME_VALUE_WON_PER_MIN = 20   # 하차 지점 선택 시 시간의 금전 환산(분당)
 MAX_RIDE_MIN = 100      # 버스 탑승 상한
 MAX_RIDE_STOPS = 80
-MAX_BUS_OPTIONS = 3     # 화면에 보여줄 버스 환승안 수
+MAX_BUS_OPTIONS = 5     # 화면에 보여줄 버스 환승안 수
 KST = ZoneInfo("Asia/Seoul")
 
 
@@ -77,7 +76,9 @@ def _best_bus_option(
             leg = _taxi_leg(stops[j].name, stops[j].lat, stops[j].lng, dest, at)
             total = route.fare + leg.fare
             saved = taxi_only_fare - total
-            if saved < MIN_SAVING:
+            if leg.fare >= taxi_only_fare:
+                # 버스를 타도 목적지에 가까워지지 않는 곳(택시 요금이 그대로이거나 더 나옴)은 제외.
+                # 절약액은 기준이 아니다: 더 비싸더라도 버스로 갈 수 있는 데까지 가는 방법을 보여준다.
                 if stops[j].is_turn:
                     break
                 continue
