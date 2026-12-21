@@ -22,8 +22,14 @@ MAX_BUS_OPTIONS = 5     # 화면에 보여줄 버스 환승안 수
 KST = ZoneInfo("Asia/Seoul")
 
 
-def _taxi_leg(name: str, a_lat: float, a_lng: float, dest: Place, at: datetime) -> TaxiLeg:
+WALK_ONLY_M = 500   # 내린 곳이 목적지에서 이 거리 안이면 택시 없이 걸어간다
+
+
+def _taxi_leg(name: str, a_lat: float, a_lng: float, dest: Place, at: datetime, allow_walk: bool = False) -> TaxiLeg:
     d = road_distance_m(a_lat, a_lng, dest.lat, dest.lng)
+    if allow_walk and d <= WALK_ONLY_M:
+        return TaxiLeg(from_name=name, from_lat=a_lat, from_lng=a_lng, distance_m=int(d), minutes=max(1, round(d / WALK_M_PER_MIN)),
+                       fare=0, deeplink="", walk=True)
     link = (
         f"kakaot://launch?type=taxi&origin={a_lat},{a_lng}&dest={dest.lat},{dest.lng}"
     )
@@ -86,7 +92,7 @@ def _best_bus_option(
                 if stops[j].is_turn:
                     break
                 continue  # 차고지·단지 앞 등 내리면 안 되는 곳
-            leg = _taxi_leg(stops[j].name, stops[j].lat, stops[j].lng, dest, at)
+            leg = _taxi_leg(stops[j].name, stops[j].lat, stops[j].lng, dest, at, allow_walk=True)
             total = route.fare + leg.fare
             saved = taxi_only_fare - total
             if leg.fare >= taxi_only_fare:

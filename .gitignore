@@ -14,3 +14,6 @@ data/data_version.json
 data/gg_routes.json
 data/gg_route_index.json
 data/data_version_gg.json
+data/subway_rows/
+data/subway_routes.json
+data/data_version_subway.json

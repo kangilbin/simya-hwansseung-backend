@@ -90,3 +90,16 @@ def test_정렬_기준별로_각자의_기준으로_정렬된다():
     assert [o["total_fare"] for o in cheap] == sorted(o["total_fare"] for o in cheap)
     assert [o["total_minutes"] for o in fast] == sorted(o["total_minutes"] for o in fast)
     assert client.post("/v1/routes/search", json={**base, "sort": "weird"}).status_code == 422
+
+
+def test_목적지_바로_앞에서_내리면_택시_없이_도보():
+    from app.route.search_night_route import _taxi_leg
+    from app.route.schemas import Place
+    from datetime import datetime
+    dest = Place(name="판교역", lat=37.3948, lng=127.1112)
+    near = _taxi_leg("판교역", 37.3950, 127.1110, dest, datetime(2026, 12, 22, 0, 40), allow_walk=True)
+    assert near.walk and near.fare == 0 and near.deeplink == ""
+    far = _taxi_leg("정자역", 37.3670, 127.1080, dest, datetime(2026, 12, 22, 0, 40), allow_walk=True)
+    assert not far.walk and far.fare > 0
+    # 택시만 타는 직행은 가까워도 택시로 취급(allow_walk 기본 False)
+    assert not _taxi_leg("출발", 37.3950, 127.1110, dest, datetime(2026, 12, 22, 0, 40)).walk

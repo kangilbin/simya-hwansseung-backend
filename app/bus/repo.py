@@ -19,7 +19,7 @@ async def import_routes(session: AsyncSession, raw: list[dict]) -> int:
         win = service_window(times)
         await session.merge(RouteRow(
             id=r["id"], name=r["name"], fare=r["fare"],
-            interval_min=r.get("interval_min", 30),
+            interval_min=r.get("interval_min", 30), avg_stop_minutes=r.get("avg_stop_minutes"),
             service_start_min=win[0] if win else r.get("service_start_min", 23 * 60 + 30),
             service_end_min=win[1] if win else r.get("service_end_min", 5 * 60),
             kind=r.get("kind", "night"), route_type=r.get("route_type", ""),
@@ -49,7 +49,7 @@ async def prune_routes(session: AsyncSession, kind: str, keep_ids: set[str], id_
     """이번에 받은 목록(keep_ids)에 없는 같은 종류의 노선을 지우고, 어느 노선에도 속하지 않게 된 정류장도 지운다.
     전체를 받았을 때만 호출해야 한다(일부만 받았을 때 호출하면 멀쩡한 노선이 지워진다)."""
     q = select(RouteRow.id).where(RouteRow.kind == kind)
-    q = q.where(RouteRow.id.like(f"{id_prefix}%")) if id_prefix else q.where(~RouteRow.id.like("G%"))  # 접두어가 없으면 서울(경기 'G…' 제외)
+    q = q.where(RouteRow.id.like(f"{id_prefix}%")) if id_prefix else q.where(~RouteRow.id.like("G%"), ~RouteRow.id.like("S%"))  # 접두어가 없으면 서울 버스(경기 G·지하철 S 제외)
     old = set((await session.scalars(q)).all())
     gone = old - keep_ids
     if gone:
@@ -102,6 +102,7 @@ async def load_routes(session: AsyncSession) -> list[BusRoute]:
             id=r.id, name=r.name, fare=r.fare, interval_min=r.interval_min,
             service_start_min=r.service_start_min, service_end_min=r.service_end_min,
             kind=r.kind, route_type=r.route_type,
+            **({"avg_stop_minutes": r.avg_stop_minutes} if r.avg_stop_minutes else {}),
             stops=tuple(by_route.get(r.id, [])),
         )
         for r in routes

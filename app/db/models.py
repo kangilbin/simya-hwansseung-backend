@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .session import Base
@@ -12,6 +12,7 @@ class RouteRow(Base):
     name: Mapped[str] = mapped_column(String(40))
     fare: Mapped[int] = mapped_column(Integer)
     interval_min: Mapped[int] = mapped_column(Integer, default=30)
+    avg_stop_minutes: Mapped[float | None] = mapped_column(Float, nullable=True)  # 정류장(역) 사이 평균 분. 없으면 기본값
     service_start_min: Mapped[int] = mapped_column(Integer)
     service_end_min: Mapped[int] = mapped_column(Integer)
     kind: Mapped[str] = mapped_column(String(10), default="night")  # night(심야) / regular(일반)

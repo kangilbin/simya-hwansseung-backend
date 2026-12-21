@@ -39,6 +39,7 @@ class TaxiLeg(BaseModel):
     minutes: int
     fare: int
     deeplink: str
+    walk: bool = False  # true 면 택시 없이 도보(목적지 바로 앞에서 내림). fare 0
 
 
 class RouteOption(BaseModel):
