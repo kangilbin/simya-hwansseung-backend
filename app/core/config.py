@@ -20,6 +20,7 @@ _load_dotenv()
 
 # data.go.kr 에서 복사한 인코딩 키 그대로(%2F, %3D 포함)를 쓴다.
 SERVICE_KEY = os.environ.get("TAGO_SERVICE_KEY", "")
+GG_SERVICE_KEY = os.environ.get("GG_SERVICE_KEY", "")  # 경기도 버스노선 조회
 NIGHT_ROUTES_JSON = _ROOT / "data" / "night_routes.json"
 
 # 기본은 SQLite 파일(설치·서버 불필요). PostgreSQL 로 옮길 땐 postgresql+psycopg://사용자:비번@호스트:포트/DB
