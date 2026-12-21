@@ -5,3 +5,5 @@ __pycache__/
 data/night_routes.json
 data/*.db
 data/*.db-*
+data/regular_routes.json
+data/seoul_route_index.json
