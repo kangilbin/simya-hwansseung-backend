@@ -109,3 +109,12 @@ def test_역_근처여도_아파트_앞은_거점이_아니다():
     assert f("지축역센트럴푸르지오아파트") is False
     assert f("홍대입구") is True            # 진짜 역 입구는 그대로 거점
     assert f("개봉역.영화아파트") is True    # 이름에 역이 직접 들어가면 예외
+
+
+def test_서지_않는_정류장과_도로시설에는_내리지_않는다():
+    from app.bus.hubs import alight_note
+    ok = Stop(id="a", name="사당역", lat=0, lng=0)
+    assert alight_note(ok, {"a": "역 앞"}) == "역 앞"
+    for name in ("법곳IC(미정차)", "판교TG(미정차)", "일산터널앞", "용인차고지"):
+        bad = Stop(id="b", name=name, lat=0, lng=0)
+        assert alight_note(bad, {"b": "거점으로 잘못 분류됨"}) is None  # 거점이어도 제외

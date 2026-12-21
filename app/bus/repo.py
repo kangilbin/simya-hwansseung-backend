@@ -45,10 +45,12 @@ async def import_routes(session: AsyncSession, raw: list[dict]) -> int:
     return len(raw)
 
 
-async def prune_routes(session: AsyncSession, kind: str, keep_ids: set[str]) -> dict[str, int]:
+async def prune_routes(session: AsyncSession, kind: str, keep_ids: set[str], id_prefix: str | None = None) -> dict[str, int]:
     """이번에 받은 목록(keep_ids)에 없는 같은 종류의 노선을 지우고, 어느 노선에도 속하지 않게 된 정류장도 지운다.
     전체를 받았을 때만 호출해야 한다(일부만 받았을 때 호출하면 멀쩡한 노선이 지워진다)."""
-    old = set((await session.scalars(select(RouteRow.id).where(RouteRow.kind == kind))).all())
+    q = select(RouteRow.id).where(RouteRow.kind == kind)
+    q = q.where(RouteRow.id.like(f"{id_prefix}%")) if id_prefix else q.where(~RouteRow.id.like("G%"))  # 접두어가 없으면 서울(경기 'G…' 제외)
+    old = set((await session.scalars(q)).all())
     gone = old - keep_ids
     if gone:
         await session.execute(delete(RouteStopRow).where(RouteStopRow.route_id.in_(gone)))

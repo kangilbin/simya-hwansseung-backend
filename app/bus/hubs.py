@@ -4,7 +4,11 @@ from collections import defaultdict
 
 from .models import BusRoute
 
-BANNED = re.compile(r"차고지|종점|회차|차량기지|가상|연수원|공영주차")
+BANNED = re.compile(r"차고지|종점|회차|차량기지|가상|연수원|공영주차|미정차")
+# 고속도로·도로 시설 위 정류장은 택시를 잡을 수 없고 내리기도 위험하다
+HIGHWAY = re.compile(r"IC|JC|TG|톨게이트|나들목|분기점|터널|고가|졸음쉼터|휴게소")
+# 이 버스가 서지 않는 정류장(이름에 표시됨)은 타는 곳으로도 내리는 곳으로도 쓸 수 없다
+NO_STOP = re.compile(r"미정차|가상")
 REASONS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"환승센터|환승주차"), "환승센터라 택시 잡기 쉬워요"),
     (re.compile(r"터미널"), "터미널이라 택시 잡기 쉬워요"),
@@ -28,10 +32,10 @@ def alight_note(stop, hubs: dict[str, str]) -> str | None:
     """이 정류장에서 내려도 되는가. 되면 안내 문구(없으면 빈 문자열), 안 되면 None.
     목표는 '대중교통으로 갈 수 있는 데까지 가고 남은 구간만 택시'라서, 거점이 아니어도 내릴 수 있다.
     다만 차고지·회차·아파트 단지 앞·생활시설 앞처럼 분명히 내리면 안 되는 곳과, 사람이 제외로 지정한 곳은 뺀다."""
+    if stop.hub is False or BANNED.search(stop.name) or HIGHWAY.search(stop.name):
+        return None  # 거점으로 분류돼 있어도 서지 않는 정류장·도로 시설은 내릴 수 없다
     if stop.id in hubs:
         return hubs[stop.id]
-    if stop.hub is False or BANNED.search(stop.name):
-        return None
     if NOT_HUB.search(stop.name) and not any(p.search(stop.name) for p, _ in REASONS):
         return None
     return ""

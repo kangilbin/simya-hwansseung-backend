@@ -4,7 +4,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from app.bus.models import BusRoute, in_window
-from app.bus.hubs import alight_note, build_index
+from app.bus.hubs import NO_STOP, alight_note, build_index
 from app.bus.provider import BusProvider
 from app.core.geo import haversine_m, road_distance_m
 from app.taxi.fare import estimate_fare, estimate_minutes, night_multiplier
@@ -61,7 +61,8 @@ def _best_bus_option(
     boards = [
         (i, w)
         for i, s in enumerate(stops)
-        if (w := haversine_m(origin.lat, origin.lng, s.lat, s.lng)) <= MAX_WALK_M
+        if not NO_STOP.search(s.name)  # 이 버스가 서지 않는 정류장에서는 탈 수 없다
+        and (w := haversine_m(origin.lat, origin.lng, s.lat, s.lng)) <= MAX_WALK_M
     ]
     if not boards:
         return None

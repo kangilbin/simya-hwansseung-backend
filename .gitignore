@@ -11,3 +11,6 @@ data/subway_stations.csv
 data/backups/
 data/refresh_staging.json
 data/data_version.json
+data/gg_routes.json
+data/gg_route_index.json
+data/data_version_gg.json
