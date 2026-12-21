@@ -24,6 +24,19 @@ NOT_HUB = re.compile(APARTMENT.pattern + "|" + FACILITY.pattern)
 MULTI_ROUTE_MIN = 8  # 버스(일반+심야)가 이 수 이상 서면 거점으로 본다. 노선 700여 개 기준(심야만 있을 때는 2~3)
 
 
+def alight_note(stop, hubs: dict[str, str]) -> str | None:
+    """이 정류장에서 내려도 되는가. 되면 안내 문구(없으면 빈 문자열), 안 되면 None.
+    목표는 '대중교통으로 갈 수 있는 데까지 가고 남은 구간만 택시'라서, 거점이 아니어도 내릴 수 있다.
+    다만 차고지·회차·아파트 단지 앞·생활시설 앞처럼 분명히 내리면 안 되는 곳과, 사람이 제외로 지정한 곳은 뺀다."""
+    if stop.id in hubs:
+        return hubs[stop.id]
+    if stop.hub is False or BANNED.search(stop.name):
+        return None
+    if NOT_HUB.search(stop.name) and not any(p.search(stop.name) for p, _ in REASONS):
+        return None
+    return ""
+
+
 def build_index(routes: list[BusRoute]) -> dict[str, str]:
     """정류장 id → 택시 잡기 쉬운 이유. 목록에 없으면 추천하지 않는다."""
     routes_at: dict[str, set[str]] = defaultdict(set)

@@ -4,7 +4,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from app.bus.models import BusRoute, in_window
-from app.bus.hubs import build_index
+from app.bus.hubs import alight_note, build_index
 from app.bus.provider import BusProvider
 from app.core.geo import haversine_m, road_distance_m
 from app.taxi.fare import estimate_fare, estimate_minutes, night_multiplier
@@ -78,10 +78,11 @@ def _best_bus_option(
             ride_min = round((j - board_i) * route.avg_stop_minutes)
             if ride_min > MAX_RIDE_MIN:
                 break
-            if stops[j].id not in hubs:
+            note = alight_note(stops[j], hubs)
+            if note is None:
                 if stops[j].is_turn:
                     break
-                continue  # 택시 잡기 어려운 곳에서는 내리지 않는다
+                continue  # 차고지·단지 앞 등 내리면 안 되는 곳
             leg = _taxi_leg(stops[j].name, stops[j].lat, stops[j].lng, dest, at)
             total = route.fare + leg.fare
             saved = taxi_only_fare - total
@@ -106,7 +107,7 @@ def _best_bus_option(
                             board=stops[board_i].name,
                             alight=stops[j].name,
                             direction=stops[board_i].direction,
-                            alight_note=hubs[stops[j].id],
+                            alight_note=note,
                             stops=j - board_i,
                             minutes=ride_min,
                             fare=route.fare,
