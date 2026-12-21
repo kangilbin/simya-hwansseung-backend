@@ -29,6 +29,11 @@ class BusLeg(BaseModel):
     fare: int
     wait_minutes: int
     walk_m: int
+    board_lat: float = 0.0   # 지도용: 승차·하차 위치와 그 사이 정류장 좌표(순서대로)
+    board_lng: float = 0.0
+    alight_lat: float = 0.0
+    alight_lng: float = 0.0
+    path: list[tuple[float, float]] = []   # (lat, lng) 승차~하차 정류장
 
 
 class TaxiLeg(BaseModel):

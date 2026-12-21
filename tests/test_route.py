@@ -103,3 +103,11 @@ def test_목적지_바로_앞에서_내리면_택시_없이_도보():
     assert not far.walk and far.fare > 0
     # 택시만 타는 직행은 가까워도 택시로 취급(allow_walk 기본 False)
     assert not _taxi_leg("출발", 37.3950, 127.1110, dest, datetime(2026, 12, 22, 0, 40)).walk
+
+
+def test_버스_구간에_지도용_좌표가_포함된다():
+    r = client.post("/v1/routes/search", json={**GANGNAM_GURO, "depart_at": "2026-12-18T00:30:00"}).json()
+    bus = next(o["bus"] for o in r["options"] if o["bus"])
+    assert len(bus["path"]) == bus["stops"] + 1                      # 승차~하차 정류장 좌표
+    assert [bus["board_lat"], bus["board_lng"]] == bus["path"][0]
+    assert [bus["alight_lat"], bus["alight_lng"]] == bus["path"][-1]
