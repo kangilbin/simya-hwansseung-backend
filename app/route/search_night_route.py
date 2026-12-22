@@ -11,6 +11,7 @@ from datetime import datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+from app.bus.arrival import arrival_at
 from app.bus.hubs import NO_STOP, alight_note, build_index
 from app.bus.models import BusRoute, in_window
 from app.bus.provider import BusProvider
@@ -360,12 +361,48 @@ def _alt_routes(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRo
     return out
 
 
+def _hhmm(minute: int) -> str:
+    m = minute % 1440
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+NEXT_TRAINS = 4   # 시간표에 보여줄 다음 열차 수
+
+
+def _schedule(route: BusRoute, board_i: int, at: datetime, reach_min: int, after_reach: bool = False) -> dict:
+    """승차 정류소의 도착 예정·시간표. 열차 시간표(departs)가 있으면 정확히, 없으면 평균 배차 간격으로 안내한다."""
+    stop = route.stops[board_i]
+    out: dict = dict(
+        schedule_kind="interval", next_times=[], eta_min=None, reach_min=reach_min, interval_min=route.interval_min,
+        first_time=_hhmm(stop.first_min) if stop.first_min is not None else "",
+        last_time=_hhmm(stop.last_min) if stop.last_min is not None else "",
+    )
+    if not stop.departs:
+        return out
+    now = at.hour * 60 + at.minute + (1440 if at.hour < 4 else 0)   # 시간표는 새벽을 +24시간으로 적는다
+    now_s = now * 60 + at.second
+    # 첫 구간은 '지금 이 역에 오는 열차'를 그대로 보여준다. 환승해서 타는 구간만 그 역에 닿은 뒤의 열차로 센다.
+    upcoming = [d for d in stop.departs if d >= now + (reach_min if after_reach else 0)][:NEXT_TRAINS]
+    out.update(schedule_kind="timetable", next_times=[_hhmm(d) for d in upcoming], eta_min=upcoming[0] - now if upcoming else None,
+               eta_sec=max(0, upcoming[0] * 60 - now_s) if upcoming else None)
+    return out
+
+
+def _live(route: BusRoute, board_i: int) -> dict:
+    """서울 버스(노선·정류소 ID 가 서울 것)면 실시간 도착을 붙인다. 못 받으면 빈 값."""
+    if route.kind == "subway" or route.id.startswith(("G", "S")):
+        return {}
+    a = arrival_at(route.stops[board_i].id, route.id)
+    return {} if a is None else dict(live=True, live_sec1=a.sec1, live_sec2=a.sec2, live_note=a.note)
+
+
 def _bus_leg(
     route: BusRoute, board_i: int, alight_i: int, ride_min: int, wait_min: int, walk_m: float, note: str,
-    routes: list[BusRoute], at: datetime,
+    routes: list[BusRoute], at: datetime, reach_min: int, after_reach: bool = False,
 ) -> BusLeg:
     stops = route.stops
     return BusLeg(
+        **_schedule(route, board_i, at, reach_min, after_reach), **_live(route, board_i),
         route_name=route.name, mode="subway" if route.kind == "subway" else "bus", board=stops[board_i].name, alight=stops[alight_i].name,
         direction=stops[board_i].direction, alight_note=note,
         stops=alight_i - board_i, minutes=ride_min, fare=route.fare,
@@ -381,10 +418,12 @@ def _bus_leg(
 def _bus_option(c: Cand | TCand, leg: TaxiLeg, direct_fare: int, at: datetime, routes: list[BusRoute]) -> RouteOption:
     total = c.fare + leg.fare
     if isinstance(c, TCand):
-        first = _bus_leg(c.a, c.a_board, c.a_alight, c.ride_a, c.wait_a, c.walk_m, "", routes, at)
-        second = _bus_leg(c.b, c.b_board, c.b_alight, c.ride_b, c.wait_b, c.tr_m, c.note, routes, at)  # walk_m = 환승 도보
+        first = _bus_leg(c.a, c.a_board, c.a_alight, c.ride_a, c.wait_a, c.walk_m, "", routes, at, c.walk_min)
+        # walk_m = 환승 도보. 둘째 구간은 첫 구간을 다 타고 걸어서 닿은 뒤의 열차를 안내한다
+        second = _bus_leg(c.b, c.b_board, c.b_alight, c.ride_b, c.wait_b, c.tr_m, c.note, routes, at,
+                          c.walk_min + c.wait_a + c.ride_a + c.tr_min, after_reach=True)
     else:
-        first = _bus_leg(c.route, c.board_i, c.alight_i, c.ride_min, c.wait_min, c.walk_m, c.note, routes, at)
+        first = _bus_leg(c.route, c.board_i, c.alight_i, c.ride_min, c.wait_min, c.walk_m, c.note, routes, at, c.walk_min)
         second = None
     return RouteOption(
         kind="bus_taxi", total_fare=total, total_minutes=c.transit_min + leg.minutes,

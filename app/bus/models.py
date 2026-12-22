@@ -16,6 +16,7 @@ class Stop:
     auto_note: str = ""
     first_min: int | None = None   # 이 정류소의 첫차 시각(자정 기준 분, 0~1439). 모르면 None
     last_min: int | None = None    # 이 정류소의 막차 시각(분). 자정을 넘기면 first 보다 작을 수 있다
+    departs: tuple[int, ...] = ()  # 이 정류소 출발 시각들(분, 오름차순, 새벽은 +1440). 열차 시간표가 있는 지하철만
 
 
 def in_window(first: int, last: int, minute: int) -> bool:

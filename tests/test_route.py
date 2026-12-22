@@ -271,3 +271,71 @@ def test_최소비용은_300원_이내_요금_차이면_더_빠른_쪽을_고른
     from app.route.search_night_route import _pick_cheapest
     items = [(1500, 107), (1550, 65), (4000, 30)]
     assert _pick_cheapest(items, lambda i: i[0], lambda i: i[1]) == (1550, 65)
+
+
+def _sched_route(departs):
+    from app.bus.models import BusRoute, Stop
+    stops = (Stop("a", "출발역", 37.5, 127.0, first_min=300, last_min=1560, departs=tuple(departs)), Stop("b", "도착역", 37.5, 127.03))
+    return BusRoute("T", "테스트선", 1550, stops, interval_min=6, kind="subway")
+
+
+def test_schedule_picks_next_trains_after_reaching_stop():
+    from app.route.search_night_route import _schedule
+    at = datetime.fromisoformat("2026-12-22T23:30:00+09:00")
+    # 23:30 현재, 정류소까지 5분 → 23:35 이후 열차부터. 23:33 열차는 놓친다.
+    route = _sched_route([23 * 60 + 33, 23 * 60 + 38, 23 * 60 + 46, 24 * 60 + 5, 24 * 60 + 20, 24 * 60 + 40])
+    s = _schedule(route, 0, at, 5, after_reach=True)
+    assert s["schedule_kind"] == "timetable"
+    assert s["next_times"] == ["23:38", "23:46", "00:05", "00:20"]
+    assert s["eta_min"] == 8
+    # 첫 구간은 걷는 시간과 상관없이 지금 이 역에 오는 열차 기준이다
+    now_based = _schedule(route, 0, at, 5)
+    assert now_based["next_times"][0] == "23:33" and now_based["eta_min"] == 3 and now_based["eta_sec"] == 180
+    assert s["first_time"] == "05:00" and s["last_time"] == "02:00"
+
+
+def test_schedule_after_midnight_uses_next_day_scale():
+    from app.route.search_night_route import _schedule
+    at = datetime.fromisoformat("2026-12-23T00:10:00+09:00")   # 새벽 0시 10분 = 시간표상 24:10
+    s = _schedule(_sched_route([23 * 60 + 50, 24 * 60 + 5, 24 * 60 + 15, 24 * 60 + 35]), 0, at, 0)
+    assert s["next_times"] == ["00:15", "00:35"] and s["eta_min"] == 5
+
+
+def test_schedule_without_timetable_falls_back_to_interval():
+    from app.route.search_night_route import _schedule
+    at = datetime.fromisoformat("2026-12-22T23:30:00+09:00")
+    s = _schedule(_sched_route([]), 0, at, 3)
+    assert s["schedule_kind"] == "interval" and s["next_times"] == [] and s["eta_min"] is None and s["interval_min"] == 6
+
+
+def test_live_arrival_attached_for_seoul_bus_only(monkeypatch):
+    from app.bus import arrival
+    from app.bus.models import BusRoute, Stop
+    from app.route import search_night_route as m
+    monkeypatch.setattr(m, "arrival_at", lambda sid, rid: arrival.Arrival(240, 720, "") if (sid, rid) == ("118000021", "100100410") else None)
+    bus = BusRoute("100100410", "502", 1550, (Stop("118000021", "가", 37.5, 127.0), Stop("x", "나", 37.5, 127.03)), kind="regular")
+    assert m._live(bus, 0) == dict(live=True, live_sec1=240, live_sec2=720, live_note="")
+    sub = BusRoute("S1", "2호선", 1550, bus.stops, kind="subway")
+    gg = BusRoute("G1", "6000", 2800, bus.stops, kind="regular")
+    assert m._live(sub, 0) == {} and m._live(gg, 0) == {}
+    other = BusRoute("999", "999", 1550, bus.stops, kind="regular")
+    assert m._live(other, 0) == {}   # 못 받으면 빈 값 → 배차 간격 안내
+
+
+def test_arrival_parse_and_fallback(monkeypatch):
+    from app.bus import arrival
+    arrival._cache.clear()
+    monkeypatch.setattr(arrival.config, "ARRIVAL_KEY", "k")
+    class R:
+        def raise_for_status(self): pass
+        def json(self): return {"msgBody": {"itemList": [
+            {"busRouteId": "1", "exps1": "258", "exps2": "763", "arrmsg1": "4분18초후"},
+            {"busRouteId": "2", "exps1": "0", "exps2": "0", "arrmsg1": "운행종료"}]}}
+    monkeypatch.setattr(arrival.httpx, "get", lambda *a, **k: R())
+    assert arrival.arrival_at("s", "1") == arrival.Arrival(258, 763, "")
+    assert arrival.arrival_at("s", "2") == arrival.Arrival(None, None, "운행종료")
+    assert arrival.arrival_at("s", "3") is None
+    arrival._cache.clear()
+    def boom(*a, **k): raise arrival.httpx.ConnectError("x")
+    monkeypatch.setattr(arrival.httpx, "get", boom)
+    assert arrival.arrival_at("s", "1") is None

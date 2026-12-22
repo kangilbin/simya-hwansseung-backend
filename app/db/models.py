@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .session import Base
@@ -46,3 +46,4 @@ class RouteStopRow(Base):
     is_turn: Mapped[bool] = mapped_column(Boolean, default=False)
     first_min: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 이 정류소 첫차(분)
     last_min: Mapped[int | None] = mapped_column(Integer, nullable=True)   # 이 정류소 막차(분)
+    departs: Mapped[str | None] = mapped_column(Text, nullable=True)       # 이 정류소 출발 시각들(분, 쉼표로 구분, 새벽은 +1440). 열차 시간표가 있는 지하철만

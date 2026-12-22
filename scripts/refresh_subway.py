@@ -153,7 +153,8 @@ def build_routes(rows_by_key: dict[tuple[str, str], list[dict]]) -> tuple[dict[s
             deps = [t[i][2] if t[i][2] is not None else t[i][3] for t in trains]
             deps = [d for d in deps if d is not None]
             stops.append({"id": f"S{code}", "name": station_name(name), "lat": xy[0], "lng": xy[1], "direction": dest,
-                          "is_turn": False, "first_min": min(deps) % 1440, "last_min": max(deps) % 1440})
+                          "is_turn": False, "first_min": min(deps) % 1440, "last_min": max(deps) % 1440,
+                          "departs": sorted(set(deps))})   # 열차 시간표(분, 새벽은 +1440): 다음 열차·시간표 화면에 쓴다
             keep_idx.append(i)
         if len(stops) < 2:
             continue
@@ -177,6 +178,7 @@ def main() -> int:
     ap.add_argument("--max-age", type=int, default=30)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--server")
+    ap.add_argument("--offline", action="store_true", help="API 를 부르지 않고 data/subway_rows 에 저장된 것만으로 다시 만든다")
     a = ap.parse_args()
     if not config.SERVICE_KEY:
         print("TAGO_SERVICE_KEY 가 backend/.env 에 없습니다.")
@@ -188,7 +190,12 @@ def main() -> int:
         for line in LINES:
             for ud in DIRECTIONS:
                 try:
-                    rows = fetch_line(c, line, ud, today, a.full, a.max_age, stats)
+                    if a.offline:   # 저장된 파일만 읽는다(호출 0회)
+                        f = RAW / f"{line}-{ud}.json"
+                        cached = json.loads(f.read_text()) if f.exists() else {}
+                        rows = cached.get("rows", []) if isinstance(cached, dict) else cached
+                    else:
+                        rows = fetch_line(c, line, ud, today, a.full, a.max_age, stats)
                 except (RuntimeError, httpx.HTTPError) as e:
                     print(f"  ! {line} {ud}: {str(e)[:100]}\n받은 것은 data/subway_rows 에 저장돼 있어요. 다시 실행하면 이어받습니다.")
                     return 3
