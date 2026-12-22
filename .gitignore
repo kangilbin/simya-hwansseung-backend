@@ -19,3 +19,5 @@ data/subway_routes.json
 data/data_version_subway.json
 data/refresh_state*.json
 data/directions_usage.json
+data/naver_search_usage.json
+data/geocode_usage.json

@@ -1,6 +1,6 @@
-"""장소 검색(0원): ① 주요 역·N버스 정류장 이름 → ② 부족하면 OSM Nominatim 보충.
-Nominatim 이용정책: 초당 1회 이하, User-Agent 필수, 자동완성 용도 금지 → 호출 제한+캐시.
-트래픽이 늘면 카카오 로컬/도로명주소 API 로 교체할 것."""
+"""장소 검색: ① 주요 역·N버스 정류장 이름 → ② 부족하면 네이버(이름은 지역 검색, 주소는 Geocoding). 키가 없으면 OSM Nominatim 으로 보충.
+지도앱처럼 이름·주소 어느 쪽을 입력해도 찾도록, 주소처럼 보이면 Geocoding 을 먼저·아니면 지역 검색을 먼저 부르고 비면 다른 쪽으로 간다.
+Nominatim 이용정책: 초당 1회 이하, User-Agent 필수, 자동완성 용도 금지 → 호출 제한+캐시(키가 없을 때만 쓰는 임시 경로)."""
 import asyncio
 import time
 from collections import OrderedDict
@@ -10,6 +10,8 @@ import httpx
 from app.bus.provider import BusProvider
 from app.core.geo import haversine_m
 
+from .geocode import NaverGeocoder
+from .naver_local import NaverLocalSearch
 from .landmarks import LANDMARKS
 from .schemas import PlaceHit
 
@@ -58,24 +60,48 @@ async def _nominatim(q: str, client: httpx.AsyncClient) -> list[PlaceHit]:
     return out
 
 
-async def search_places(q: str, provider: BusProvider, client: httpx.AsyncClient) -> list[PlaceHit]:
+_ADDR_WORD = ("로", "길", "동", "읍", "면", "리")
+
+
+def looks_like_address(q: str) -> bool:
+    """'테헤란로 152', '역삼동 737', '반포대로 275-1' 처럼 번지수가 붙은 주소 모양인가."""
+    return any(c.isdigit() for c in q) and any(w in q for w in _ADDR_WORD)
+
+
+async def _remote_hits(q: str, client: httpx.AsyncClient, naver: NaverLocalSearch | None,
+                       geocoder: NaverGeocoder | None) -> list[PlaceHit]:
+    if naver is None and geocoder is None:
+        return await _osm_cached(q, client)
+    order = [geocoder, naver] if looks_like_address(q) else [naver, geocoder]
+    for source in order:
+        if source is not None and (hits := await source.search(q, client)):
+            return hits   # 먼저 찾은 쪽만 쓴다(비었을 때만 다른 쪽을 호출해 비용을 아낀다)
+    return []
+
+
+async def _osm_cached(q: str, client: httpx.AsyncClient) -> list[PlaceHit]:
+    if q in _cache:
+        _cache.move_to_end(q)
+        return _cache[q]
+    try:
+        remote = await _nominatim(q, client)
+    except (httpx.HTTPError, ValueError, KeyError):
+        remote = []  # 외부 실패는 로컬 결과만으로 응답
+    _cache[q] = remote
+    if len(_cache) > 500:
+        _cache.popitem(last=False)
+    return remote
+
+
+async def search_places(q: str, provider: BusProvider, client: httpx.AsyncClient,
+                        naver: NaverLocalSearch | None = None, geocoder: NaverGeocoder | None = None) -> list[PlaceHit]:
     q = q.strip()
     if not q:
         return [PlaceHit(name=n, address="", lat=la, lng=ln, source="landmark") for n, la, ln in LANDMARKS[:6]]
     local = search_local(q, provider)
     if len(local) >= 3 or len(q) < 2:
         return local
-    if q in _cache:
-        _cache.move_to_end(q)
-        remote = _cache[q]
-    else:
-        try:
-            remote = await _nominatim(q, client)
-        except (httpx.HTTPError, ValueError, KeyError):
-            remote = []  # 외부 실패는 로컬 결과만으로 응답
-        _cache[q] = remote
-        if len(_cache) > 500:
-            _cache.popitem(last=False)
+    remote = await _remote_hits(q, client, naver, geocoder)
     seen = {h.name for h in local}
     merged = local + [h for h in remote if h.name not in seen]
     # 중복 좌표(같은 곳의 다른 출구) 정리

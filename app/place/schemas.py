@@ -6,4 +6,4 @@ class PlaceHit(BaseModel):
     address: str = ""
     lat: float
     lng: float
-    source: str  # landmark | stop | osm
+    source: str  # landmark | stop | naver | address | osm

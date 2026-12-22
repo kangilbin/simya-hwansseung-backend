@@ -1,19 +1,18 @@
 """택시 구간의 실제 자동차 도로 거리·경로를 네이버 길찾기(Directions 5)로 받는다.
 
-무료 이용량(월 60,000건)을 지키려고: ① 같은 구간은 캐시 ② 월 사용량을 파일에 세어 자체 상한 ③ 실패·한도 초과면 None.
+무료 이용량(월 60,000건)을 지키려고: ① 같은 구간은 캐시 ② 월 사용량을 세어 자체 상한 ③ 실패·한도 초과면 None.
 None 이면 호출한 쪽이 직선 기반 추정값을 그대로 쓴다(앱이 멈추지 않는다).
 """
-import json
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
 import httpx
 
 from app.core import config
+from app.core.usage import MonthlyCounter
 
 URL = "https://maps.apigw.ntruss.com/map-direction/v1/driving"
 CACHE_SIZE = 5000
@@ -41,8 +40,25 @@ def _decimate(points: list[tuple[float, float]], limit: int = MAX_PATH_POINTS) -
 class NaverDirections:
     def __init__(self, client_id: str, secret: str, monthly_limit: int, usage_file: Path, timeout: float = 4.0):
         self._headers = {"X-NCP-APIGW-API-KEY-ID": client_id, "X-NCP-APIGW-API-KEY": secret}
-        self._limit = monthly_limit
-        self._usage_file = usage_file
+        self._counter = MonthlyCounter(usage_file, monthly_limit)
+        self._timeout = timeout
+        self._cache: OrderedDict[tuple, Road] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def road(self, a_lat: float, a_lng: float, b_lat: float, b_lng: float) -> Road | None: ...
+
+
+def _decimate(points: list[tuple[float, float]], limit: int = MAX_PATH_POINTS) -> tuple[tuple[float, float], ...]:
+    if len(points) <= limit:
+        return tuple(points)
+    step = (len(points) - 1) / (limit - 1)
+    return tuple(points[round(i * step)] for i in range(limit))
+
+
+class NaverDirections:
+    def __init__(self, client_id: str, secret: str, monthly_limit: int, usage_file: Path, timeout: float = 4.0):
+        self._headers = {"X-NCP-APIGW-API-KEY-ID": client_id, "X-NCP-APIGW-API-KEY": secret}
+        self._counter = MonthlyCounter(usage_file, monthly_limit)
         self._timeout = timeout
         self._cache: OrderedDict[tuple, Road] = OrderedDict()
         self._lock = threading.Lock()
@@ -77,7 +93,7 @@ class NaverDirections:
             if hit is not None:
                 self._cache.move_to_end(key)
                 return hit
-        if not self._count_call():
+        if not self._counter.take():
             return None
         try:
             r = httpx.get(

@@ -28,6 +28,15 @@ NAVER_MAPS_CLIENT_SECRET = os.environ.get("NAVER_MAPS_CLIENT_SECRET", "")
 # 무료 이용량(월 60,000건)을 넘기지 않으려는 자체 상한. 넘으면 호출하지 않고 추정값을 쓴다.
 DIRECTIONS_MONTHLY_LIMIT = int(os.environ.get("DIRECTIONS_MONTHLY_LIMIT", "50000"))
 DIRECTIONS_USAGE_FILE = _ROOT / "data" / "directions_usage.json"
+# 네이버 API HUB 검색(지역 검색: 이름·주소). Maps 키와는 별도로 신청한 키다. 비어 있으면 OSM Nominatim 으로 보충한다.
+NAVER_SEARCH_CLIENT_ID = os.environ.get("NAVER_SEARCH_CLIENT_ID", "")
+NAVER_SEARCH_CLIENT_SECRET = os.environ.get("NAVER_SEARCH_CLIENT_SECRET", "")
+# 유료 전환 후 비용이 새지 않게 두는 월 호출 상한(검색 API 월 한도는 775,000건).
+NAVER_SEARCH_MONTHLY_LIMIT = int(os.environ.get("NAVER_SEARCH_MONTHLY_LIMIT", "700000"))
+NAVER_SEARCH_USAGE_FILE = _ROOT / "data" / "naver_search_usage.json"
+# 네이버 Geocoding(주소→좌표). 지금 쓰는 Maps 키를 쓴다. 무료 이용량(월 3,000,000건) 안에서 자체 상한을 둔다.
+GEOCODE_MONTHLY_LIMIT = int(os.environ.get("GEOCODE_MONTHLY_LIMIT", "1000000"))
+GEOCODE_USAGE_FILE = _ROOT / "data" / "geocode_usage.json"
 # 데이터 재로드 같은 관리 기능용 토큰. 비워 두면 관리 기능이 꺼진다.
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 NIGHT_ROUTES_JSON = _ROOT / "data" / "night_routes.json"
