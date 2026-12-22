@@ -6,8 +6,10 @@ from app.main import app
 from app.taxi.fare import estimate_fare
 
 from app.bus.provider import SampleBusProvider, get_provider
+from app.taxi.directions import Road, get_directions
 
 app.dependency_overrides[get_provider] = lambda: SampleBusProvider()
+app.dependency_overrides[get_directions] = lambda: None   # 테스트에서는 실제 길찾기 API 를 부르지 않는다
 client = TestClient(app)
 
 
@@ -26,9 +28,9 @@ def test_search_gangnam_to_guro():
     r = client.post("/v1/routes/search", json=body)
     assert r.status_code == 200
     opts = r.json()["options"]
-    assert opts[0]["total_fare"] <= opts[-1]["total_fare"]
+    assert 1 <= len(opts) <= 2                                   # 최소비용·최단시간 두 가지만(같으면 하나)
+    assert {t for o in opts for t in o["tags"]} == {"cheapest", "fastest"}
     assert any(o["kind"] == "bus_taxi" for o in opts)
-    assert any(o["kind"] == "taxi" for o in opts)
 
 
 GANGNAM_GURO = {
@@ -53,43 +55,28 @@ def test_far_origin_excludes_bus():
     assert kinds == ["taxi"]
 
 
-def test_bus_options_get_closer_and_sorted():
-    r = client.post("/v1/routes/search", json={**GANGNAM_GURO, "depart_at": "2026-12-18T00:30:00"})
-    opts = r.json()["options"]
-    fares = [o["total_fare"] for o in opts]
-    assert fares == sorted(fares)
-    taxi_only = next(o for o in opts if o["kind"] == "taxi")
-    # 절약액이 아니라 '목적지에 가까워지는가'가 기준: 버스 후 택시 구간이 택시만 탈 때보다 싸야 한다
-    assert all(o["taxi"]["fare"] < taxi_only["total_fare"] for o in opts if o["kind"] == "bus_taxi")
+def test_최소비용은_최단시간보다_싸거나_같고_최단시간은_더_빠르거나_같다():
+    opts = client.post("/v1/routes/search", json={**GANGNAM_GURO, "depart_at": "2026-12-18T00:30:00"}).json()["options"]
+    cheap = next(o for o in opts if "cheapest" in o["tags"])
+    fast = next(o for o in opts if "fastest" in o["tags"])
+    assert cheap["total_fare"] <= fast["total_fare"]
+    assert fast["total_minutes"] <= cheap["total_minutes"]
+
+
+def test_버스_후_택시_구간은_출발지에서_택시만_탈_때보다_목적지에_가깝다():
+    opts = client.post("/v1/routes/search", json={**GANGNAM_GURO, "depart_at": "2026-12-18T00:30:00"}).json()["options"]
+    from app.core.geo import road_distance_m
+    d = GANGNAM_GURO["destination"]; o = GANGNAM_GURO["origin"]
+    direct = road_distance_m(o["lat"], o["lng"], d["lat"], d["lng"])
+    for opt in opts:
+        if opt["kind"] == "bus_taxi":
+            t = opt["taxi"]
+            assert road_distance_m(t["from_lat"], t["from_lng"], d["lat"], d["lng"]) < direct
 
 
 def test_invalid_coordinates_rejected():
     body = {"origin": {"lat": 999, "lng": 0}, "destination": {"lat": 0, "lng": 0}}
     assert client.post("/v1/routes/search", json=body).status_code == 422
-
-
-def test_같은_정류장에서_내리는_옵션은_하나로_합친다():
-    from app.route.schemas import BusLeg, RouteOption, TaxiLeg
-    from app.route.search_night_route import merge_same_alight
-
-    def opt(name, alight, fare, minutes):
-        taxi = TaxiLeg(from_name=alight, from_lat=0, from_lng=0, distance_m=1000, minutes=3, fare=6700, deeplink="")
-        bus = BusLeg(route_name=name, board="a", alight=alight, stops=5, minutes=minutes, fare=2500, wait_minutes=5, walk_m=50)
-        return RouteOption(kind="bus_taxi", total_fare=fare, total_minutes=minutes, saved=1000, bus=bus, taxi=taxi)
-
-    out = merge_same_alight([opt("N15", "수유시장", 9200, 60), opt("N16", "수유시장", 9200, 55), opt("N51", "돌곶이역", 13000, 70)])
-    assert [o.bus.alight for o in out] == ["수유시장", "돌곶이역"]
-    assert out[0].bus.route_name == "N16"          # 같은 요금이면 더 빠른 쪽
-    assert out[0].bus.also_routes == ["N15"]
-
-
-def test_정렬_기준별로_각자의_기준으로_정렬된다():
-    base = {**GANGNAM_GURO, "depart_at": "2026-12-18T00:30:00"}
-    cheap = client.post("/v1/routes/search", json={**base, "sort": "cheapest"}).json()["options"]
-    fast = client.post("/v1/routes/search", json={**base, "sort": "fastest"}).json()["options"]
-    assert [o["total_fare"] for o in cheap] == sorted(o["total_fare"] for o in cheap)
-    assert [o["total_minutes"] for o in fast] == sorted(o["total_minutes"] for o in fast)
-    assert client.post("/v1/routes/search", json={**base, "sort": "weird"}).status_code == 422
 
 
 def test_목적지_바로_앞에서_내리면_택시_없이_도보():
@@ -129,3 +116,53 @@ def test_도로거리_보정은_짧은_거리일수록_크다():
     from app.core.geo import circuity
     assert circuity(2_000) == 1.37 and circuity(20_000) == 1.22
     assert circuity(2_000) > circuity(7_000) > circuity(20_000)
+
+
+class FakeDirections:
+    """길찾기 대역: 직선거리의 1.5배를 도로 거리로 돌려주고 호출 횟수를 센다."""
+    def __init__(self, fail: bool = False):
+        self.calls = 0
+        self.fail = fail
+
+    def road(self, a_lat, a_lng, b_lat, b_lng):
+        from app.core.geo import haversine_m
+        self.calls += 1
+        if self.fail:
+            return None
+        d = int(haversine_m(a_lat, a_lng, b_lat, b_lng) * 1.5)
+        return Road(distance_m=d, duration_s=600, path=((a_lat, a_lng), (b_lat, b_lng)))
+
+
+FAR_FROM_STOP = {**GANGNAM_GURO, "destination": {"name": "구로 안쪽", "lat": 37.4650, "lng": 126.8850}}   # 구로디지털단지역에서 택시가 필요한 거리
+
+
+def _search_with(directions):
+    app.dependency_overrides[get_directions] = lambda: directions
+    try:
+        return client.post("/v1/routes/search", json={**FAR_FROM_STOP, "depart_at": "2026-12-18T00:30:00"}).json()
+    finally:
+        app.dependency_overrides[get_directions] = lambda: None
+
+
+def test_길찾기가_있으면_택시_구간을_실제_도로_거리로_바로잡는다():
+    fake = FakeDirections()
+    r = _search_with(fake)
+    taxis = [o["taxi"] for o in r["options"] if not o["taxi"]["walk"]]
+    assert taxis and all(t["exact"] and len(t["path"]) == 2 for t in taxis)
+    assert 1 <= fake.calls <= 3                                  # 검색 1번에 길찾기는 최대 3번(택시만 + 후보 2개)
+
+
+def test_길찾기가_실패하면_추정값으로_그대로_보여준다():
+    r = _search_with(FakeDirections(fail=True))
+    assert r["options"] and all(not o["taxi"]["exact"] for o in r["options"])
+    assert all(o["taxi"]["path"] == [] for o in r["options"])
+
+
+def test_걸어갈_수_있으면_길찾기를_부르지_않는다():
+    from datetime import datetime
+    from app.route.schemas import Place
+    from app.route.search_night_route import _taxi_leg
+    fake = FakeDirections()
+    leg = _taxi_leg("판교역", 37.3950, 127.1110, Place(name="판교역", lat=37.3948, lng=127.1112),
+                    datetime(2026, 12, 22, 0, 40), allow_walk=True, directions=fake)
+    assert leg.walk and fake.calls == 0

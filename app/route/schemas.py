@@ -14,7 +14,6 @@ class SearchRequest(BaseModel):
     origin: Place
     destination: Place
     depart_at: datetime | None = None  # 없으면 서버 현재 시각(KST)
-    sort: Literal["recommended", "cheapest", "fastest"] = "recommended"  # 추천 / 최소비용 / 최단시간
 
 
 class BusLeg(BaseModel):
@@ -23,7 +22,6 @@ class BusLeg(BaseModel):
     alight: str
     direction: str = ""  # 방면
     alight_note: str = ""  # 하차 지점이 택시 잡기 쉬운 이유
-    also_routes: list[str] = []  # 같은 정류장에 서는 다른 N버스(중복 옵션을 합친 것)
     stops: int
     minutes: int
     fare: int
@@ -45,10 +43,13 @@ class TaxiLeg(BaseModel):
     fare: int
     deeplink: str
     walk: bool = False  # true 면 택시 없이 도보(목적지 바로 앞에서 내림). fare 0
+    exact: bool = False  # true 면 거리·경로를 실제 도로(길찾기)로 구한 값, false 면 직선 기반 추정
+    path: list[tuple[float, float]] = []   # (lat, lng) 택시 구간 실제 도로 경로(없으면 지도에서 직선)
 
 
 class RouteOption(BaseModel):
     kind: str  # "taxi" | "bus_taxi"
+    tags: list[Literal["cheapest", "fastest"]] = []  # 이 옵션이 어떤 기준에서 1등인가
     total_fare: int
     total_minutes: int
     saved: int  # 택시 단독 대비 절감액(택시 단독은 0)
