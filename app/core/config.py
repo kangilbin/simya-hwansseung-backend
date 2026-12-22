@@ -20,9 +20,7 @@ _load_dotenv()
 
 # data.go.kr 에서 복사한 인코딩 키 그대로(%2F, %3D 포함)를 쓴다.
 SERVICE_KEY = os.environ.get("TAGO_SERVICE_KEY", "")
-ARRIVAL_KEY = os.environ.get("TAGO_ARRIVAL_KEY", "")  # 서울 버스 실시간 도착정보(공공데이터포털 키, URL 인코딩된 채로 둬도 된다)
-GG_SERVICE_KEY = os.environ.get("GG_SERVICE_KEY") or SERVICE_KEY  # 경기도 버스노선 조회 (data.go.kr 계정 키 하나로 공통이라 따로 두지 않아도 됨)
-SEOUL_OPENAPI_KEY = os.environ.get("SEOUL_OPENAPI_KEY", "")  # 서울 열린데이터광장(지하철 막차)
+SEOUL_OPENAPI_KEY = os.environ.get("SEOUL_OPENAPI_KEY", "")  # 서울 열린데이터광장(서울 지하철 실시간 도착 연동 예정, 아직 쓰지 않음)
 # 네이버 클라우드 Maps(길찾기 Directions 5). 비어 있으면 길찾기를 쓰지 않고 직선 기반 추정으로만 계산한다.
 NAVER_MAPS_CLIENT_ID = os.environ.get("NAVER_MAPS_CLIENT_ID", "")
 NAVER_MAPS_CLIENT_SECRET = os.environ.get("NAVER_MAPS_CLIENT_SECRET", "")

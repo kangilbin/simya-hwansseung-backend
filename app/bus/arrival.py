@@ -59,7 +59,7 @@ def _fetch_gg(stop_id: str, key: str) -> dict[str, Arrival] | None:
 
 
 def _fetch(stop_id: str) -> dict[str, Arrival] | None:
-    key = unquote(config.ARRIVAL_KEY)
+    key = unquote(config.SERVICE_KEY)   # data.go.kr 키 하나로 서울·경기 도착정보를 모두 조회한다
     if not key:
         return None
     if stop_id.startswith("G"):

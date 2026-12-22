@@ -324,7 +324,7 @@ def test_live_arrival_attached_for_seoul_bus_only(monkeypatch):
 def test_arrival_parse_and_fallback(monkeypatch):
     from app.bus import arrival
     arrival._cache.clear()
-    monkeypatch.setattr(arrival.config, "ARRIVAL_KEY", "k")
+    monkeypatch.setattr(arrival.config, "SERVICE_KEY", "k")
     class R:
         def raise_for_status(self): pass
         def json(self): return {"msgBody": {"itemList": [
@@ -381,7 +381,7 @@ def test_weekend_table_without_late_trains_falls_back_to_weekday():
 def test_gyeonggi_arrival_parse(monkeypatch):
     from app.bus import arrival
     arrival._cache.clear()
-    monkeypatch.setattr(arrival.config, "ARRIVAL_KEY", "k")
+    monkeypatch.setattr(arrival.config, "SERVICE_KEY", "k")
     class R:
         def raise_for_status(self): pass
         def json(self): return {"response": {"msgBody": {"busArrivalList": [
@@ -409,7 +409,7 @@ def test_stop_open_uses_weekend_window_on_sunday_only():
 def test_arrival_failure_is_not_retried_immediately(monkeypatch):
     from app.bus import arrival
     arrival._cache.clear(); arrival._failed.clear()
-    monkeypatch.setattr(arrival.config, "ARRIVAL_KEY", "k")
+    monkeypatch.setattr(arrival.config, "SERVICE_KEY", "k")
     n = {"calls": 0}
     def boom(*a, **k):
         n["calls"] += 1
