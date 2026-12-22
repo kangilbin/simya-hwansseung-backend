@@ -16,8 +16,15 @@ class SearchRequest(BaseModel):
     depart_at: datetime | None = None  # 없으면 서버 현재 시각(KST)
 
 
+class StopPoint(BaseModel):
+    name: str
+    lat: float
+    lng: float
+
+
 class BusLeg(BaseModel):
     route_name: str
+    mode: Literal["bus", "subway"] = "bus"  # 화면에서 '버스'/'지하철'을 구분해 보여주기 위함
     board: str
     alight: str
     direction: str = ""  # 방면
@@ -32,6 +39,8 @@ class BusLeg(BaseModel):
     alight_lat: float = 0.0
     alight_lng: float = 0.0
     path: list[tuple[float, float]] = []   # (lat, lng) 승차~하차 정류장
+    stop_list: list[StopPoint] = []        # 승차~하차 정류장(이름·좌표, 순서대로). 안내 화면의 경유 목록용
+    alt_routes: list[str] = []             # 같은 승차·하차 정류장을 지나는 다른 운행 중 버스 번호
 
 
 class TaxiLeg(BaseModel):
@@ -54,6 +63,7 @@ class RouteOption(BaseModel):
     total_minutes: int
     saved: int  # 택시 단독 대비 절감액(택시 단독은 0)
     bus: BusLeg | None = None
+    bus2: BusLeg | None = None   # 환승해서 타는 두 번째 대중교통(없으면 환승 없음). walk_m 은 환승 도보 거리
     taxi: TaxiLeg
 
 

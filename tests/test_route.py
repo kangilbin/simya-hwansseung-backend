@@ -207,3 +207,67 @@ def test_네이버_길찾기_응답에서_택시요금을_읽고_없으면_None(
 
     monkeypatch.setattr(httpx, "get", fake_get({"distance": 5000, "duration": 600000, "taxiFare": 0}))
     assert make().road(37.5, 127.0, 37.51, 127.01).taxi_fare is None
+
+
+def test_버스_구간에_경유_정류장과_대체_버스가_들어_있다():
+    opts = client.post("/v1/routes/search", json={**GANGNAM_GURO, "depart_at": "2026-12-18T00:30:00"}).json()["options"]
+    bus = next(o["bus"] for o in opts if o["bus"])
+    assert len(bus["stop_list"]) == bus["stops"] + 1
+    assert bus["stop_list"][0]["name"] == bus["board"] and bus["stop_list"][-1]["name"] == bus["alight"]
+    assert bus["route_name"] not in bus["alt_routes"] and len(bus["alt_routes"]) <= 5
+
+
+def test_목적지가_1km_안이면_걷기가_기본이고_택시_옵션은_없다():
+    body = {"origin": {"name": "판교역", "lat": 37.3950, "lng": 127.1110},
+            "destination": {"name": "근처", "lat": 37.4010, "lng": 127.1110}}   # 직선 약 670m
+    r = client.post("/v1/routes/search", json=body).json()
+    assert len(r["options"]) == 1
+    o = r["options"][0]
+    assert o["taxi"]["walk"] and o["total_fare"] == 0 and o["bus"] is None
+    assert set(o["tags"]) == {"cheapest", "fastest"}
+    far = {**body, "destination": {"name": "먼 곳", "lat": 37.4300, "lng": 127.1110}}   # 약 3.9km
+    assert not any(x["taxi"]["walk"] and x["bus"] is None for x in client.post("/v1/routes/search", json=far).json()["options"])
+
+
+def _line(rid, name, fare, pts, kind="subway", first=None, last=None):
+    from app.bus.models import BusRoute, Stop
+    stops = tuple(Stop(f"{rid}-{i}", n, lat, lng, first_min=first, last_min=last) for i, (n, lat, lng) in enumerate(pts))
+    return BusRoute(rid, name, fare, stops, avg_stop_minutes=2.0, interval_min=6, service_start_min=0, service_end_min=1439, kind=kind)
+
+
+def _transfer_world(b_last=None):
+    # 출발지 → (A선) → 환승역 → (B선) → 목적지 근처. A선만으로는 목적지에 가까워지지 않는다.
+    a = _line("A", "가선", 1550, [("출발역", 37.500, 127.000), ("중간역", 37.500, 127.030), ("환승역", 37.500, 127.060)])
+    b = _line("B", "나선", 1550, [("환승역", 37.5003, 127.0602), ("나중간역", 37.530, 127.0602), ("도착역", 37.560, 127.0602)],
+              first=b_last and 0, last=b_last)
+    return [a, b]
+
+
+def _search_world(routes, at="2026-12-22T13:00:00+09:00"):
+    from app.bus.provider import StaticBusProvider
+    from app.route.schemas import Place
+    from app.route.search_night_route import clear_hub_cache, search_night_route
+    clear_hub_cache()
+    return search_night_route(Place(name="출발", lat=37.5002, lng=127.0000), Place(name="목적지", lat=37.5605, lng=127.0602),
+                              datetime.fromisoformat(at), StaticBusProvider(routes))
+
+
+def test_환승하면_두_번째_노선이_결과에_들어_있고_요금은_큰_쪽_하나만_받는다():
+    r = _search_world(_transfer_world())
+    o = next(x for x in r.options if x.bus2 is not None)
+    assert [o.bus.route_name, o.bus2.route_name] == ["가선", "나선"]
+    assert o.bus.alight == "환승역" and o.bus2.board == "환승역" and o.bus2.alight == "도착역"
+    assert o.bus2.walk_m > 0                       # 환승 도보 거리
+    assert o.total_fare == 1550 + o.taxi.fare       # 환승 할인: 기본요금을 한 번만
+    assert o.taxi.walk                              # 도착역이 목적지 바로 앞
+
+
+def test_환승할_노선의_막차가_지났으면_환승하지_않는다():
+    r = _search_world(_transfer_world(b_last=12 * 60))   # B선 막차 12:00, 지금 13:00
+    assert all(x.bus2 is None for x in r.options)
+
+
+def test_최소비용은_300원_이내_요금_차이면_더_빠른_쪽을_고른다():
+    from app.route.search_night_route import _pick_cheapest
+    items = [(1500, 107), (1550, 65), (4000, 30)]
+    assert _pick_cheapest(items, lambda i: i[0], lambda i: i[1]) == (1550, 65)

@@ -19,13 +19,18 @@ from app.core.region import in_seoul
 from app.taxi.directions import Directions
 from app.taxi.fare import estimate_fare, estimate_minutes, night_multiplier
 
-from .schemas import BusLeg, Place, RouteOption, SearchResponse, TaxiLeg
+from .schemas import BusLeg, Place, RouteOption, SearchResponse, StopPoint, TaxiLeg
 
 MAX_WALK_M = 800        # 승차 정류장까지 허용 도보
 WALK_M_PER_MIN = 70
 MAX_RIDE_MIN = 100      # 버스 탑승 상한
 MAX_RIDE_STOPS = 80
-WALK_ONLY_M = 500       # 내린 곳이 목적지에서 이 거리 안이면 택시 없이 걸어간다
+WALK_ONLY_M = 1000      # 목적지까지(출발지 또는 내린 곳에서) 이 거리 안이면 택시 없이 걸어간다(기본값)
+TRANSFER_M = 300        # 환승: 내린 곳에서 이 직선거리 안의 다른 노선 정류장으로 갈아탈 수 있다(지하철↔지하철·버스 모두)
+TRANSFER_BASE_MIN = 3   # 환승 이동에 더하는 고정 시간(승강장·출입구 이동). 실제 역 구조는 몰라서 추정값
+TRANSFER_DETOUR = 1.3   # 환승 도보의 직선 → 도로 보정
+FARE_TIE_WON = 300      # 최소비용을 고를 때 이 금액 이내 차이는 같은 값으로 보고 더 빠른 쪽을 고른다(50원 아끼려고 40분 더 걸리는 경로를 1등으로 올리지 않는다)
+NEAR_DEST_M = 3000      # 환승해서 탈 노선은 목적지 이 거리 안에 정류장이 하나라도 있어야 한다
 KST = ZoneInfo("Asia/Seoul")
 
 
@@ -81,17 +86,221 @@ class Cand:
     def walk_min(self) -> int:
         return round(self.walk_m / WALK_M_PER_MIN)
 
+    @property
+    def key(self) -> tuple:
+        return (self.route.id, self.board_i, self.alight_i)
+
+    @property
+    def fare(self) -> int:
+        return self.route.fare
+
+    @property
+    def alight_stop(self):
+        return self.route.stops[self.alight_i]
+
+    @property
+    def transit_min(self) -> int:
+        return self.walk_min + self.wait_min + self.ride_min
+
     def last_leg_min(self) -> int:
-        return max(1, round(self.taxi_m / WALK_M_PER_MIN)) if self.taxi_m <= WALK_ONLY_M else estimate_minutes(self.taxi_m)
+        return _last_leg_min(self.taxi_m)
 
     def est_minutes(self) -> int:
-        return self.walk_min + self.wait_min + self.ride_min + self.last_leg_min()
+        return self.transit_min + self.last_leg_min()
 
     def est_fare(self, dest: Place, at: datetime) -> int:
-        if self.taxi_m <= WALK_ONLY_M:
-            return self.route.fare
-        a = self.route.stops[self.alight_i]
-        return self.route.fare + estimate_fare(self.taxi_m, at, in_seoul(a.lat, a.lng) != in_seoul(dest.lat, dest.lng))
+        return _est_fare(self.fare, self.alight_stop, self.taxi_m, dest, at)
+
+
+def _pick_cheapest(items, fare, minutes):
+    """최소비용: 가장 싼 요금에서 FARE_TIE_WON 이내인 것들 중 가장 빠른 것."""
+    lo = min(fare(i) for i in items)
+    return min((i for i in items if fare(i) <= lo + FARE_TIE_WON), key=lambda i: (minutes(i), fare(i)))
+
+
+def _last_leg_min(taxi_m: float) -> int:
+    return max(1, round(taxi_m / WALK_M_PER_MIN)) if taxi_m <= WALK_ONLY_M else estimate_minutes(taxi_m)
+
+
+def _est_fare(transit_fare: int, alight, taxi_m: float, dest: Place, at: datetime) -> int:
+    if taxi_m <= WALK_ONLY_M:
+        return transit_fare
+    return transit_fare + estimate_fare(taxi_m, at, in_seoul(alight.lat, alight.lng) != in_seoul(dest.lat, dest.lng))
+
+
+@dataclass(frozen=True)
+class TCand:
+    """환승 1회 후보: A 노선으로 가다 내려서 걸어 B 노선으로 갈아타고, 내린 곳에서 목적지까지 택시(또는 도보).
+    버스·지하철 어느 조합이든 같은 규칙이다."""
+    a: BusRoute
+    a_board: int
+    a_alight: int
+    b: BusRoute
+    b_board: int
+    b_alight: int
+    walk_m: float          # 출발지 → A 승차
+    wait_a: int
+    ride_a: int
+    tr_m: float            # A 하차 → B 승차 도보(도로 기준 추정)
+    wait_b: int
+    ride_b: int
+    taxi_m: float
+    note: str
+
+    @property
+    def walk_min(self) -> int:
+        return round(self.walk_m / WALK_M_PER_MIN)
+
+    @property
+    def tr_min(self) -> int:
+        return round(self.tr_m / WALK_M_PER_MIN) + TRANSFER_BASE_MIN
+
+    @property
+    def key(self) -> tuple:
+        return (self.a.id, self.a_board, self.a_alight, self.b.id, self.b_board, self.b_alight)
+
+    @property
+    def fare(self) -> int:
+        # 수도권 환승 할인: 갈아탈 때 기본요금을 다시 받지 않는다. 두 요금 중 큰 쪽으로 근사(거리 추가요금은 반영 못 함)
+        return max(self.a.fare, self.b.fare)
+
+    @property
+    def alight_stop(self):
+        return self.b.stops[self.b_alight]
+
+    @property
+    def transit_min(self) -> int:
+        return self.walk_min + self.wait_a + self.ride_a + self.tr_min + self.wait_b + self.ride_b
+
+    def est_minutes(self) -> int:
+        return self.transit_min + _last_leg_min(self.taxi_m)
+
+    def est_fare(self, dest: Place, at: datetime) -> int:
+        return _est_fare(self.fare, self.alight_stop, self.taxi_m, dest, at)
+
+
+# ---- 환승 탐색 ---------------------------------------------------------------------------------
+_CELL_LAT, _CELL_LNG = 0.003, 0.0038   # 격자 한 칸 약 330m
+_grid_cache: dict[int, tuple[list[BusRoute], dict[tuple[int, int], list[tuple[int, int]]]]] = {}
+
+
+def _cell(lat: float, lng: float) -> tuple[int, int]:
+    return int(lat // _CELL_LAT), int(lng // _CELL_LNG)
+
+
+def _grid(routes: list[BusRoute]) -> dict[tuple[int, int], list[tuple[int, int]]]:
+    """좌표 격자 → [(노선 번호, 정류장 번호)]. 노선 목록이 바뀌지 않는 동안 한 번만 만든다."""
+    hit = _grid_cache.get(id(routes))
+    if hit and hit[0] is routes:
+        return hit[1]
+    g: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for ri, r in enumerate(routes):
+        for si, st in enumerate(r.stops):
+            g.setdefault(_cell(st.lat, st.lng), []).append((ri, si))
+    _grid_cache[id(routes)] = (routes, g)
+    return g
+
+
+def _near(routes: list[BusRoute], grid, lat: float, lng: float, radius_m: float):
+    """(lat, lng) 에서 radius_m 직선거리 안의 정류장 (노선 번호, 정류장 번호, 거리)."""
+    ci, cj = _cell(lat, lng)
+    di = int(radius_m / 111_000 / _CELL_LAT) + 1
+    dj = int(radius_m / 88_000 / _CELL_LNG) + 1
+    for i in range(ci - di, ci + di + 1):
+        for j in range(cj - dj, cj + dj + 1):
+            for ri, si in grid.get((i, j), ()):
+                st = routes[ri].stops[si]
+                d = haversine_m(lat, lng, st.lat, st.lng)
+                if d <= radius_m:
+                    yield ri, si, d
+
+
+def _transfer_cands(
+    routes: list[BusRoute], origin: Place, dest: Place, at: datetime, direct_m: float, hubs: dict[str, str],
+) -> list[TCand]:
+    """환승 1회 후보 중 (최소비용, 최단시간) 하나씩. 없으면 빈 목록."""
+    grid = _grid(routes)
+    now_min = at.hour * 60 + at.minute
+    near_dest = {ri for ri, _, _ in _near(routes, grid, dest.lat, dest.lng, NEAR_DEST_M)}
+    if not near_dest:
+        return []
+
+    # A 노선마다, 출발지에서 가장 가깝고 지금 탈 수 있는 승차 정류장 하나
+    boards: dict[int, tuple[int, float]] = {}
+    for ri, si, w in _near(routes, grid, origin.lat, origin.lng, MAX_WALK_M):
+        r, st = routes[ri], routes[ri].stops[si]
+        if NO_STOP.search(st.name) or not r.is_running(at):
+            continue
+        if st.first_min is not None and st.last_min is not None:
+            if not in_window(st.first_min, st.last_min, (now_min + round(w / WALK_M_PER_MIN)) % 1440):
+                continue
+        if ri not in boards or w < boards[ri][1]:
+            boards[ri] = (si, w)
+
+    memo: dict[tuple[int, int], tuple] = {}
+
+    def alights(rj: int, yj: int) -> tuple:
+        """B 노선을 yj 에서 타서 내릴 곳 중 (가장 싼, 가장 빠른): (정류장 번호, 승차 분, 목적지까지 거리, 안내문)"""
+        if (rj, yj) in memo:
+            return memo[(rj, yj)]
+        b = routes[rj]
+        cheap = fast = None
+        for zj in range(yj + 1, min(len(b.stops), yj + 1 + MAX_RIDE_STOPS)):
+            ride = round((zj - yj) * b.avg_stop_minutes)
+            if ride > MAX_RIDE_MIN:
+                break
+            z = b.stops[zj]
+            note = alight_note(z, hubs)
+            if note is None:
+                if z.is_turn:
+                    break
+                continue
+            d = road_distance_m(z.lat, z.lng, dest.lat, dest.lng)
+            if d < direct_m:
+                item = (zj, ride, d, note)
+                kc, kf = (round(d / 131), ride), (ride + _last_leg_min(d), round(d / 131))
+                if cheap is None or kc < cheap[0]:
+                    cheap = (kc, item)
+                if fast is None or kf < fast[0]:
+                    fast = (kf, item)
+            if z.is_turn:
+                break
+        memo[(rj, yj)] = (cheap[1] if cheap else None, fast[1] if fast else None)
+        return memo[(rj, yj)]
+
+    found: list[TCand] = []
+    for ai, (bi, walk_m) in boards.items():
+        a = routes[ai]
+        wait_a = a.interval_min // 2
+        walk_min = round(walk_m / WALK_M_PER_MIN)
+        for xi in range(bi + 1, min(len(a.stops), bi + 1 + MAX_RIDE_STOPS)):
+            ride_a = round((xi - bi) * a.avg_stop_minutes)
+            if ride_a > MAX_RIDE_MIN:
+                break
+            sx = a.stops[xi]
+            if not NO_STOP.search(sx.name):
+                for rj, yj, dist in _near(routes, grid, sx.lat, sx.lng, TRANSFER_M):
+                    if rj == ai or rj not in near_dest:
+                        continue
+                    b = routes[rj]
+                    sy = b.stops[yj]
+                    if yj >= len(b.stops) - 1 or NO_STOP.search(sy.name) or not b.is_running(at):
+                        continue
+                    tr_m = dist * TRANSFER_DETOUR
+                    arrive = (now_min + walk_min + wait_a + ride_a + round(tr_m / WALK_M_PER_MIN) + TRANSFER_BASE_MIN) % 1440
+                    if sy.first_min is not None and sy.last_min is not None and not in_window(sy.first_min, sy.last_min, arrive):
+                        continue  # 갈아탈 시각에 B 노선 막차가 지났다
+                    for pick in set(alights(rj, yj)) - {None}:
+                        zj, ride_b, d, note = pick
+                        found.append(TCand(a, bi, xi, b, yj, zj, walk_m, wait_a, ride_a, tr_m, b.interval_min // 2, ride_b, d, note))
+            if sx.is_turn:
+                break
+    if not found:
+        return []
+    fare = {id(c): c.est_fare(dest, at) for c in found}
+    cheap = _pick_cheapest(found, lambda c: fare[id(c)], lambda c: c.est_minutes())
+    fast = min(found, key=lambda c: (c.est_minutes(), fare[id(c)]))
+    return [cheap] if fast is cheap else [cheap, fast]
 
 
 def _route_candidates(
@@ -140,24 +349,48 @@ def _route_candidates(
     return (cheapest[1], fastest[1]) if cheapest and fastest else None
 
 
-def _bus_option(c: Cand, leg: TaxiLeg, direct_fare: int, at: datetime) -> RouteOption:
-    stops = c.route.stops
-    total = c.route.fare + leg.fare
+def _alt_routes(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRoute], at: datetime) -> list[str]:
+    """같은 승차·하차 정류장을 같은 방향으로 지나는 다른 운행 중 노선 번호(최대 5개)."""
+    b, a = route.stops[board_i].id, route.stops[alight_i].id
+    out: list[str] = []
+    for r in routes:
+        if r.id == route.id or r.name in out or not r.is_running(at):
+            continue
+        ids = [s.id for s in r.stops]
+        if b in ids and a in ids and ids.index(b) < ids.index(a):
+            out.append(r.name)
+    return out[:5]
+
+
+def _bus_leg(
+    route: BusRoute, board_i: int, alight_i: int, ride_min: int, wait_min: int, walk_m: float, note: str,
+    routes: list[BusRoute], at: datetime,
+) -> BusLeg:
+    stops = route.stops
+    return BusLeg(
+        route_name=route.name, mode="subway" if route.kind == "subway" else "bus", board=stops[board_i].name, alight=stops[alight_i].name,
+        direction=stops[board_i].direction, alight_note=note,
+        stops=alight_i - board_i, minutes=ride_min, fare=route.fare,
+        wait_minutes=wait_min, walk_m=int(walk_m),
+        board_lat=stops[board_i].lat, board_lng=stops[board_i].lng,
+        alight_lat=stops[alight_i].lat, alight_lng=stops[alight_i].lng,
+        path=[(s.lat, s.lng) for s in stops[board_i : alight_i + 1]],
+        stop_list=[StopPoint(name=s.name, lat=s.lat, lng=s.lng) for s in stops[board_i : alight_i + 1]],
+        alt_routes=_alt_routes(route, board_i, alight_i, routes, at),
+    )
+
+
+def _bus_option(c: Cand | TCand, leg: TaxiLeg, direct_fare: int, at: datetime, routes: list[BusRoute]) -> RouteOption:
+    total = c.fare + leg.fare
+    if isinstance(c, TCand):
+        first = _bus_leg(c.a, c.a_board, c.a_alight, c.ride_a, c.wait_a, c.walk_m, "", routes, at)
+        second = _bus_leg(c.b, c.b_board, c.b_alight, c.ride_b, c.wait_b, c.tr_m, c.note, routes, at)  # walk_m = 환승 도보
+    else:
+        first = _bus_leg(c.route, c.board_i, c.alight_i, c.ride_min, c.wait_min, c.walk_m, c.note, routes, at)
+        second = None
     return RouteOption(
-        kind="bus_taxi",
-        total_fare=total,
-        total_minutes=c.walk_min + c.wait_min + c.ride_min + leg.minutes,
-        saved=max(0, direct_fare - total),
-        bus=BusLeg(
-            route_name=c.route.name, board=stops[c.board_i].name, alight=stops[c.alight_i].name,
-            direction=stops[c.board_i].direction, alight_note=c.note,
-            stops=c.alight_i - c.board_i, minutes=c.ride_min, fare=c.route.fare,
-            wait_minutes=c.wait_min, walk_m=int(c.walk_m),
-            board_lat=stops[c.board_i].lat, board_lng=stops[c.board_i].lng,
-            alight_lat=stops[c.alight_i].lat, alight_lng=stops[c.alight_i].lng,
-            path=[(s.lat, s.lng) for s in stops[c.board_i : c.alight_i + 1]],
-        ),
-        taxi=leg,
+        kind="bus_taxi", total_fare=total, total_minutes=c.transit_min + leg.minutes,
+        saved=max(0, direct_fare - total), bus=first, bus2=second, taxi=leg,
     )
 
 
@@ -167,6 +400,10 @@ def search_night_route(
 ) -> SearchResponse:
     at = depart_at or datetime.now(KST)
     direct_m = road_distance_m(origin.lat, origin.lng, dest.lat, dest.lng)
+    if direct_m <= WALK_ONLY_M:  # 걸어갈 만한 거리면 걷기가 기본이다. 버스·택시는 찾지 않는다.
+        walk = _taxi_leg(origin.name or "출발지", origin.lat, origin.lng, dest, at, allow_walk=True)
+        only = RouteOption(kind="taxi", tags=["cheapest", "fastest"], total_fare=0, total_minutes=walk.minutes, saved=0, taxi=walk)
+        return SearchResponse(options=[only], night_surcharge=night_multiplier(at), bus_in_service=True)
     hubs = _hubs(provider)
     routes = provider.night_routes()
     in_service = any(r.is_running(at) for r in routes)
@@ -176,18 +413,19 @@ def search_night_route(
     for route in routes:
         if route.is_running(at) and (pair := _route_candidates(route, origin, dest, at, direct_m, hubs)):
             cands.extend(pair)
-    picks: dict[tuple, Cand] = {}
+    cands.extend(_transfer_cands(routes, origin, dest, at, direct_m, hubs))
+    picks: dict[tuple, Cand | TCand] = {}
     if cands:
-        for c in (min(cands, key=lambda c: (c.est_fare(dest, at), c.est_minutes())),
+        for c in (_pick_cheapest(cands, lambda c: c.est_fare(dest, at), lambda c: c.est_minutes()),
                   min(cands, key=lambda c: (c.est_minutes(), c.est_fare(dest, at)))):
-            picks[(c.route.id, c.board_i, c.alight_i)] = c
+            picks[c.key] = c
 
     # 3) 고른 후보와 택시만 타는 경우의 택시 구간만 실제 도로로 바로잡는다(최대 3번, 병렬)
     def direct_leg() -> TaxiLeg:
         return _taxi_leg(origin.name or "출발지", origin.lat, origin.lng, dest, at, directions=directions)
 
-    def bus_leg(c: Cand) -> TaxiLeg:
-        a = c.route.stops[c.alight_i]
+    def bus_leg(c: Cand | TCand) -> TaxiLeg:
+        a = c.alight_stop
         return _taxi_leg(a.name, a.lat, a.lng, dest, at, allow_walk=True, directions=directions)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -197,10 +435,10 @@ def search_night_route(
         bus_taxi = [(c, f.result()) for c, f in f_bus]
 
     taxi_only = RouteOption(kind="taxi", total_fare=direct.fare, total_minutes=direct.minutes, saved=0, taxi=direct)
-    options = [taxi_only, *(_bus_option(c, leg, direct.fare, at) for c, leg in bus_taxi)]
+    options = [taxi_only, *(_bus_option(c, leg, direct.fare, at, routes) for c, leg in bus_taxi)]
 
     # 바로잡은 값으로 1등을 다시 정한다. 같은 옵션이 두 기준 모두 1등이면 하나로 합쳐 두 태그를 단다.
-    cheapest = min(options, key=lambda o: (o.total_fare, o.total_minutes))
+    cheapest = _pick_cheapest(options, lambda o: o.total_fare, lambda o: o.total_minutes)
     fastest = min(options, key=lambda o: (o.total_minutes, o.total_fare))
     cheapest.tags = ["cheapest"]
     if fastest is cheapest:
