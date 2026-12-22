@@ -23,7 +23,7 @@ cp .env.example .env                                            # TAGO_SERVICE_K
 ```
 - `GET /health/db`, `GET /v1/stops/nearby?lat=&lng=&radius_m=` (위경도 범위 → 거리 계산, 확장 불필요)
 - DB 파일은 git 에 올리지 않습니다. 공공데이터라 스크립트로 언제든 다시 만들 수 있습니다.
-- **PostgreSQL 로 옮길 때**(정류장이 수만 개 이상, 사용자 데이터 저장, 서버 여러 대): `docker compose -f docker-compose.postgres.yml up -d` 후 `.env` 에 `DATABASE_URL=postgresql+psycopg://...` 설정. 코드 변경은 필요 없고, 반경 검색이 무거워지면 PostGIS 로 교체.
+- **PostgreSQL 로 옮길 때**(정류장이 수만 개 이상, 사용자 데이터 저장, 서버 여러 대): PostgreSQL 을 준비하고 `.env` 에 `DATABASE_URL=postgresql+psycopg://사용자:비번@호스트:포트/DB` 를 설정한다. 코드 변경은 필요 없고, 반경 검색이 무거워지면 PostGIS 로 교체한다. 기본은 SQLite 파일이라 지금은 필요 없다.
 
 ### 택시 거점 판별 (우선순위)
 1. `is_major_hub` / `hub_note` — **사람이 직접 지정**(최우선, 어떤 스크립트도 덮어쓰지 않음)

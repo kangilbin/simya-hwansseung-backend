@@ -430,7 +430,7 @@ def _live(route: BusRoute, board_i: int) -> dict:
 
 
 def _bus_leg(
-    route: BusRoute, board_i: int, alight_i: int, ride_min: int, wait_min: int, walk_m: float, note: str,
+    route: BusRoute, board_i: int, alight_i: int, ride_min: int, walk_m: float, note: str,
     routes: list[BusRoute], at: datetime, reach_min: int, after_reach: bool = False,
 ) -> BusLeg:
     stops = route.stops
@@ -440,7 +440,7 @@ def _bus_leg(
         route_name=route.name, mode="subway" if route.kind == "subway" else "bus", board=stops[board_i].name, alight=stops[alight_i].name,
         direction=stops[board_i].direction, alight_note=note,
         stops=alight_i - board_i, minutes=ride_min, fare=route.fare,
-        wait_minutes=wait_min, walk_m=int(walk_m),
+        walk_m=int(walk_m),
         board_lat=stops[board_i].lat, board_lng=stops[board_i].lng,
         alight_lat=stops[alight_i].lat, alight_lng=stops[alight_i].lng,
         path=[(s.lat, s.lng) for s in stops[board_i : alight_i + 1]],
@@ -452,12 +452,12 @@ def _bus_leg(
 def _bus_option(c: Cand | TCand, leg: TaxiLeg, direct_fare: int, at: datetime, routes: list[BusRoute]) -> RouteOption:
     total = c.fare + leg.fare
     if isinstance(c, TCand):
-        first = _bus_leg(c.a, c.a_board, c.a_alight, c.ride_a, c.wait_a, c.walk_m, "", routes, at, c.walk_min)
+        first = _bus_leg(c.a, c.a_board, c.a_alight, c.ride_a, c.walk_m, "", routes, at, c.walk_min)
         # walk_m = 환승 도보. 둘째 구간은 첫 구간을 다 타고 걸어서 닿은 뒤의 열차를 안내한다
-        second = _bus_leg(c.b, c.b_board, c.b_alight, c.ride_b, c.wait_b, c.tr_m, c.note, routes, at,
+        second = _bus_leg(c.b, c.b_board, c.b_alight, c.ride_b, c.tr_m, c.note, routes, at,
                           c.walk_min + c.wait_a + c.ride_a + c.tr_min, after_reach=True)
     else:
-        first = _bus_leg(c.route, c.board_i, c.alight_i, c.ride_min, c.wait_min, c.walk_m, c.note, routes, at, c.walk_min)
+        first = _bus_leg(c.route, c.board_i, c.alight_i, c.ride_min, c.walk_m, c.note, routes, at, c.walk_min)
         second = None
     return RouteOption(
         kind="bus_taxi", total_fare=total, total_minutes=c.transit_min + leg.minutes,

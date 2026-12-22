@@ -32,7 +32,6 @@ class BusLeg(BaseModel):
     stops: int
     minutes: int
     fare: int
-    wait_minutes: int
     walk_m: int
     board_lat: float = 0.0   # 지도용: 승차·하차 위치와 그 사이 정류장 좌표(순서대로)
     board_lng: float = 0.0
