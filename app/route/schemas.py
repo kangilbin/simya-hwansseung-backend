@@ -41,8 +41,11 @@ class BusLeg(BaseModel):
     path: list[tuple[float, float]] = []   # (lat, lng) 승차~하차 정류장
     stop_list: list[StopPoint] = []        # 승차~하차 정류장(이름·좌표, 순서대로). 안내 화면의 경유 목록용
     alt_routes: list[str] = []             # 같은 승차·하차 정류장을 지나는 다른 운행 중 버스 번호
+    board_stop_id: str = ""               # 승차 정류소·노선 ID(앱이 실시간 도착을 다시 받을 때 쓴다)
+    route_id: str = ""
     # 도착 예정·시간표(승차 정류소 기준). 지하철은 열차 시간표로, 버스는 평균 배차 간격으로 안내한다.
     schedule_kind: Literal["timetable", "interval"] = "interval"
+    day_type: Literal["weekday", "weekend"] = "weekday"   # 어느 요일 시간표로 계산했나(주말·공휴일이면 weekend)
     reach_min: int = 0                     # 지금부터 이 승차 정류소에 닿기까지(걷기·앞 구간 포함) 분
     eta_min: int | None = None             # 지금부터 이 정류소에 다음 열차가 오기까지 분(시간표가 있을 때만)
     eta_sec: int | None = None             # 같은 값을 초 단위로(카운트다운용)
@@ -50,7 +53,7 @@ class BusLeg(BaseModel):
     first_time: str = ""                   # 이 정류소 첫차·막차 "HH:MM"
     last_time: str = ""
     interval_min: int = 0                  # 평균 배차 간격(분)
-    # 서울 버스 실시간 도착(지금 기준). 못 받으면 모두 비어 있고 배차 간격으로 안내한다.
+    # 서울·경기 버스 실시간 도착(지금 기준). 못 받으면 모두 비어 있고 배차 간격으로 안내한다.
     live: bool = False
     live_sec1: int | None = None           # 첫 버스가 오기까지 초(앱이 이 값부터 1초씩 줄여 보여준다)
     live_sec2: int | None = None
@@ -84,4 +87,3 @@ class RouteOption(BaseModel):
 class SearchResponse(BaseModel):
     options: list[RouteOption]
     night_surcharge: float
-    bus_in_service: bool = True  # 심야버스 운행 시간대 여부

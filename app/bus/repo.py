@@ -40,6 +40,7 @@ async def import_routes(session: AsyncSession, raw: list[dict]) -> int:
                 direction=s.get("direction", ""), is_turn=bool(s.get("is_turn", False)),
                 first_min=s.get("first_min"), last_min=s.get("last_min"),
                 departs=",".join(map(str, s["departs"])) if s.get("departs") else None,
+                departs_we=",".join(map(str, s["departs_we"])) if s.get("departs_we") else None,
             ))
         await session.flush()
     await session.commit()
@@ -97,6 +98,7 @@ async def load_routes(session: AsyncSession) -> list[BusRoute]:
                 st.is_major_hub, st.hub_note, st.auto_hub, st.auto_note,
                 rs.first_min, rs.last_min,
                 tuple(int(x) for x in rs.departs.split(",")) if rs.departs else (),
+                tuple(int(x) for x in rs.departs_we.split(",")) if rs.departs_we else (),
             )
         )
     return [

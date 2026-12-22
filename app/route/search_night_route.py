@@ -7,9 +7,11 @@
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
+
+import holidays
 
 from app.bus.arrival import arrival_at
 from app.bus.hubs import NO_STOP, alight_note, build_index
@@ -121,11 +123,15 @@ def _pick_cheapest(items, fare, minutes):
     return min((i for i in items if fare(i) <= lo + FARE_TIE_WON), key=lambda i: (minutes(i), fare(i)))
 
 
-def _stop_open(stop, minute: int) -> bool:
-    """이 정류소의 첫차·막차 시간창에 minute(자정 기준 분)이 들어가는가. 시간창을 모르면 열려 있다고 본다."""
-    if stop.first_min is None or stop.last_min is None:
+def _stop_open(stop, minute: int, weekend: bool = False) -> bool:
+    """이 정류소의 첫차·막차 시간창에 minute(자정 기준 분)이 들어가는가. 시간창을 모르면 열려 있다고 본다.
+    일요일·공휴일(`weekend`)이고 주말 열차 시간표가 있는 역은 그 시간표의 첫차·막차로 판단한다."""
+    first, last = stop.first_min, stop.last_min
+    if weekend and stop.departs_we:
+        first, last = stop.departs_we[0] % 1440, stop.departs_we[-1] % 1440
+    if first is None or last is None:
         return True
-    return in_window(stop.first_min, stop.last_min, minute % 1440)
+    return in_window(first, last, minute % 1440)
 
 
 def _last_leg_min(taxi_m: float) -> int:
@@ -222,6 +228,7 @@ def _transfer_cands(
     """환승 1회 후보 중 (최소비용, 최단시간) 하나씩. 없으면 빈 목록."""
     grid = _grid(routes)
     now_min = at.hour * 60 + at.minute
+    weekend = is_weekend_service(at)
     near_dest = {ri for ri, _, _ in _near(routes, grid, dest.lat, dest.lng, NEAR_DEST_M)}
     if not near_dest:
         return []
@@ -232,7 +239,7 @@ def _transfer_cands(
         r, st = routes[ri], routes[ri].stops[si]
         if NO_STOP.search(st.name) or not r.is_running(at):
             continue
-        if not _stop_open(st, now_min + round(w / WALK_M_PER_MIN)):
+        if not _stop_open(st, now_min + round(w / WALK_M_PER_MIN), weekend):
             continue
         if ri not in boards or w < boards[ri][1]:
             boards[ri] = (si, w)
@@ -288,7 +295,7 @@ def _transfer_cands(
                         continue
                     tr_m = dist * TRANSFER_DETOUR
                     arrive = now_min + walk_min + wait_a + ride_a + round(tr_m / WALK_M_PER_MIN) + TRANSFER_BASE_MIN
-                    if not _stop_open(sy, arrive):
+                    if not _stop_open(sy, arrive, weekend):
                         continue  # 갈아탈 시각에 B 노선 막차가 지났다
                     for pick in set(alights(rj, yj)) - {None}:
                         zj, ride_b, d, note = pick
@@ -320,7 +327,7 @@ def _route_candidates(
     fastest: tuple[tuple, Cand] | None = None
     for board_i, walk in boards:
         walk_min = round(walk / WALK_M_PER_MIN)
-        if not _stop_open(stops[board_i], at.hour * 60 + at.minute + walk_min):
+        if not _stop_open(stops[board_i], at.hour * 60 + at.minute + walk_min, is_weekend_service(at)):
             continue  # 걸어서 닿는 시각에 이미 막차가 지났거나 첫차 전이면 탈 수 없다
         for j in range(board_i + 1, min(len(stops), board_i + 1 + MAX_RIDE_STOPS)):
             ride_min = round((j - board_i) * route.avg_stop_minutes)
@@ -361,6 +368,16 @@ def _alt_routes(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRo
     return out
 
 
+_KR_HOLIDAYS = holidays.country_holidays("KR")
+
+
+def is_weekend_service(at: datetime) -> bool:
+    """일요일·공휴일 시간표를 쓰는 날인가. 새벽 0~4시 열차는 전날 운행의 연장이라 전날 기준으로 판단한다.
+    받은 `주말` 시간표는 막차가 평일보다 50~60분 빠른 일요일·공휴일 모양이라, 토요일은 평일 시간표로 본다(토요일 밤은 평일과 비슷하다고 보는 추정)."""
+    d = (at - timedelta(days=1) if at.hour < 4 else at).date()
+    return d.weekday() == 6 or d in _KR_HOLIDAYS
+
+
 def _hhmm(minute: int) -> str:
     m = minute % 1440
     return f"{m // 60:02d}:{m % 60:02d}"
@@ -370,27 +387,43 @@ NEXT_TRAINS = 4   # 시간표에 보여줄 다음 열차 수
 
 
 def _schedule(route: BusRoute, board_i: int, at: datetime, reach_min: int, after_reach: bool = False) -> dict:
-    """승차 정류소의 도착 예정·시간표. 열차 시간표(departs)가 있으면 정확히, 없으면 평균 배차 간격으로 안내한다."""
+    """승차 정류소의 도착 예정·시간표. 열차 시간표(departs)가 있으면 정확히, 없으면 평균 배차 간격으로 안내한다.
+    주말·공휴일엔 주말 시간표를 쓰되, 거기에 탈 수 있는 열차가 남아 있지 않으면(데이터가 자정 전에 끊긴 경우 등) 평일 시간표로 대신한다."""
     stop = route.stops[board_i]
-    out: dict = dict(
-        schedule_kind="interval", next_times=[], eta_min=None, reach_min=reach_min, interval_min=route.interval_min,
-        first_time=_hhmm(stop.first_min) if stop.first_min is not None else "",
-        last_time=_hhmm(stop.last_min) if stop.last_min is not None else "",
-    )
-    if not stop.departs:
-        return out
     now = at.hour * 60 + at.minute + (1440 if at.hour < 4 else 0)   # 시간표는 새벽을 +24시간으로 적는다
     now_s = now * 60 + at.second
     # 첫 구간은 '지금 이 역에 오는 열차'를 그대로 보여준다. 환승해서 타는 구간만 그 역에 닿은 뒤의 열차로 센다.
-    upcoming = [d for d in stop.departs if d >= now + (reach_min if after_reach else 0)][:NEXT_TRAINS]
+    catch = now + (reach_min if after_reach else 0)
+    tables = [("weekend", stop.departs_we), ("weekday", stop.departs)] if is_weekend_service(at) else [("weekday", stop.departs)]
+    tables = [(k, d) for k, d in tables if d]
+    day, departs = next(((k, d) for k, d in tables if d[-1] >= catch), tables[-1] if tables else ("weekday", ()))
+    out: dict = dict(
+        schedule_kind="interval", next_times=[], eta_min=None, reach_min=reach_min, interval_min=route.interval_min,
+        first_time=_hhmm(departs[0]) if day == "weekend" else (_hhmm(stop.first_min) if stop.first_min is not None else ""),
+        last_time=_hhmm(departs[-1]) if day == "weekend" else (_hhmm(stop.last_min) if stop.last_min is not None else ""),
+        day_type=day,
+    )
+    if not departs:
+        return out
+    upcoming = [d for d in departs if d >= catch][:NEXT_TRAINS]
     out.update(schedule_kind="timetable", next_times=[_hhmm(d) for d in upcoming], eta_min=upcoming[0] - now if upcoming else None,
                eta_sec=max(0, upcoming[0] * 60 - now_s) if upcoming else None)
     return out
 
 
+def _live_wanted(route: BusRoute) -> bool:
+    return route.kind != "subway" and not route.id.startswith("S")   # 서울·경기 버스만
+
+
+def _live_targets(c: Cand | TCand) -> list[tuple[BusRoute, int]]:
+    """후보가 타는 버스 구간들의 (노선, 승차 정류장 인덱스)."""
+    legs = [(c.a, c.a_board)] if isinstance(c, TCand) else [(c.route, c.board_i)]   # 환승해서 타는 차는 지금 도착으로 안내하지 않는다
+    return [(r, i) for r, i in legs if _live_wanted(r)]
+
+
 def _live(route: BusRoute, board_i: int) -> dict:
-    """서울 버스(노선·정류소 ID 가 서울 것)면 실시간 도착을 붙인다. 못 받으면 빈 값."""
-    if route.kind == "subway" or route.id.startswith(("G", "S")):
+    """서울·경기 버스면 실시간 도착을 붙인다(지하철 제외). 못 받으면 빈 값."""
+    if not _live_wanted(route):
         return {}
     a = arrival_at(route.stops[board_i].id, route.id)
     return {} if a is None else dict(live=True, live_sec1=a.sec1, live_sec2=a.sec2, live_note=a.note)
@@ -402,7 +435,8 @@ def _bus_leg(
 ) -> BusLeg:
     stops = route.stops
     return BusLeg(
-        **_schedule(route, board_i, at, reach_min, after_reach), **_live(route, board_i),
+        board_stop_id=stops[board_i].id, route_id=route.id,
+        **_schedule(route, board_i, at, reach_min, after_reach), **({} if after_reach else _live(route, board_i)),
         route_name=route.name, mode="subway" if route.kind == "subway" else "bus", board=stops[board_i].name, alight=stops[alight_i].name,
         direction=stops[board_i].direction, alight_note=note,
         stops=alight_i - board_i, minutes=ride_min, fare=route.fare,
@@ -440,10 +474,9 @@ def search_night_route(
     if direct_m <= WALK_ONLY_M:  # 걸어갈 만한 거리면 걷기가 기본이다. 버스·택시는 찾지 않는다.
         walk = _taxi_leg(origin.name or "출발지", origin.lat, origin.lng, dest, at, allow_walk=True)
         only = RouteOption(kind="taxi", tags=["cheapest", "fastest"], total_fare=0, total_minutes=walk.minutes, saved=0, taxi=walk)
-        return SearchResponse(options=[only], night_surcharge=night_multiplier(at), bus_in_service=True)
+        return SearchResponse(options=[only], night_surcharge=night_multiplier(at))
     hubs = _hubs(provider)
     routes = provider.night_routes()
-    in_service = any(r.is_running(at) for r in routes)
 
     # 1) 노선마다 (가장 싼, 가장 빠른) 후보 → 2) 전체에서 최소비용·최단시간 후보 하나씩
     cands: list[Cand] = []
@@ -466,9 +499,12 @@ def search_night_route(
         a = c.alight_stop
         return _taxi_leg(a.name, a.lat, a.lng, dest, at, allow_walk=True, directions=directions)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         f_direct = pool.submit(direct_leg)
         f_bus = [(c, pool.submit(bus_leg, c)) for c in picks.values()]
+        # 버스 실시간 도착도 같은 때에 미리 받아 둔다(결과는 캐시에 남아 옵션을 만들 때 바로 쓰인다). 순서대로 받으면 구간 수만큼 느려진다.
+        for r, i in {(id(r), i): (r, i) for c in picks.values() for r, i in _live_targets(c)}.values():
+            pool.submit(arrival_at, r.stops[i].id, r.id)
         direct = f_direct.result()
         bus_taxi = [(c, f.result()) for c, f in f_bus]
 
@@ -485,4 +521,4 @@ def search_night_route(
     else:
         fastest.tags = ["fastest"]
         result = [cheapest, fastest]
-    return SearchResponse(options=result, night_surcharge=night_multiplier(at), bus_in_service=in_service)
+    return SearchResponse(options=result, night_surcharge=night_multiplier(at))

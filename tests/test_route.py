@@ -316,8 +316,7 @@ def test_live_arrival_attached_for_seoul_bus_only(monkeypatch):
     bus = BusRoute("100100410", "502", 1550, (Stop("118000021", "가", 37.5, 127.0), Stop("x", "나", 37.5, 127.03)), kind="regular")
     assert m._live(bus, 0) == dict(live=True, live_sec1=240, live_sec2=720, live_note="")
     sub = BusRoute("S1", "2호선", 1550, bus.stops, kind="subway")
-    gg = BusRoute("G1", "6000", 2800, bus.stops, kind="regular")
-    assert m._live(sub, 0) == {} and m._live(gg, 0) == {}
+    assert m._live(sub, 0) == {}   # 지하철은 실시간 도착을 붙이지 않는다
     other = BusRoute("999", "999", 1550, bus.stops, kind="regular")
     assert m._live(other, 0) == {}   # 못 받으면 빈 값 → 배차 간격 안내
 
@@ -339,3 +338,83 @@ def test_arrival_parse_and_fallback(monkeypatch):
     def boom(*a, **k): raise arrival.httpx.ConnectError("x")
     monkeypatch.setattr(arrival.httpx, "get", boom)
     assert arrival.arrival_at("s", "1") is None
+
+
+def test_arrival_endpoint(monkeypatch):
+    from app.bus import arrival, router as r
+    monkeypatch.setattr(r, "arrival_at", lambda s, rt: arrival.Arrival(90, 600, "") if rt == "A" else None)
+    c = TestClient(app)
+    assert c.get("/v1/stops/arrival", params={"stop_id": "s", "route_id": "A"}).json() == {"live": True, "sec1": 90, "sec2": 600, "note": ""}
+    assert c.get("/v1/stops/arrival", params={"stop_id": "s", "route_id": "Z"}).json()["live"] is False
+
+
+def test_schedule_uses_weekend_table_on_weekend_and_holiday():
+    from app.bus.models import BusRoute, Stop
+    from app.route.search_night_route import _schedule, is_weekend_service
+    wd, we = (23 * 60 + 40, 24 * 60 + 5), (23 * 60 + 50, 24 * 60 + 20)
+    route = BusRoute("T", "t", 1550, (Stop("a", "역", 37.5, 127.0, departs=wd, departs_we=we), Stop("b", "끝", 37.5, 127.03)), kind="subway")
+    kst = lambda s: datetime.fromisoformat(s + "+09:00")
+    assert not is_weekend_service(kst("2026-12-22T23:30:00"))        # 화요일
+    assert not is_weekend_service(kst("2026-12-26T23:30:00"))        # 토요일은 평일 시간표
+    assert is_weekend_service(kst("2026-12-27T23:30:00"))            # 일요일
+    assert is_weekend_service(kst("2026-12-25T10:00:00"))            # 성탄절(공휴일)
+    assert not is_weekend_service(kst("2026-12-19T00:30:00"))        # 토요일 새벽 = 금요일 밤 운행의 연장
+    assert is_weekend_service(kst("2026-12-26T00:30:00"))            # 전날(금)이 성탄절이면 공휴일 운행의 연장
+    assert is_weekend_service(kst("2026-12-28T00:30:00"))            # 월요일 새벽 = 일요일 밤 운행의 연장
+    s = _schedule(route, 0, kst("2026-12-22T23:30:00"), 0)
+    assert s["day_type"] == "weekday" and s["next_times"][0] == "23:40"
+    s = _schedule(route, 0, kst("2026-12-27T23:30:00"), 0)
+    assert s["day_type"] == "weekend" and s["next_times"][0] == "23:50" and s["last_time"] == "00:20"
+    # 주말 시간표가 없는 역은 평일 시간표를 쓴다
+    no_we = BusRoute("T", "t", 1550, (Stop("a", "역", 37.5, 127.0, departs=wd), Stop("b", "끝", 37.5, 127.03)), kind="subway")
+    assert _schedule(no_we, 0, kst("2026-12-27T23:30:00"), 0)["day_type"] == "weekday"
+
+
+def test_weekend_table_without_late_trains_falls_back_to_weekday():
+    from app.bus.models import BusRoute, Stop
+    from app.route.search_night_route import _schedule
+    route = BusRoute("T", "t", 1550, (Stop("a", "역", 37.5, 127.0, departs=(23 * 60 + 40, 24 * 60 + 10), departs_we=(23 * 60 + 5,)), Stop("b", "끝", 37.5, 127.03)), kind="subway")
+    s = _schedule(route, 0, datetime.fromisoformat("2026-12-27T23:30:00+09:00"), 0)   # 일요일 밤: 주말 시간표는 23:05에 끝남
+    assert s["day_type"] == "weekday" and s["next_times"] == ["23:40", "00:10"]
+
+
+def test_gyeonggi_arrival_parse(monkeypatch):
+    from app.bus import arrival
+    arrival._cache.clear()
+    monkeypatch.setattr(arrival.config, "ARRIVAL_KEY", "k")
+    class R:
+        def raise_for_status(self): pass
+        def json(self): return {"response": {"msgBody": {"busArrivalList": [
+            {"routeId": 200000023, "predictTime1": 10, "predictTime2": 23, "predictTimeSec1": 669, "predictTimeSec2": 1383, "flag": "PASS"},
+            {"routeId": 241007077, "predictTime1": 83, "predictTime2": "", "predictTimeSec1": 5055, "predictTimeSec2": "", "flag": "RUN"},
+            {"routeId": 111, "predictTime1": "", "predictTime2": "", "flag": "STOP"}]}}}
+    called = {}
+    monkeypatch.setattr(arrival.httpx, "get", lambda url, params=None, **k: called.update(p=params, u=url) or R())
+    assert arrival.arrival_at("G202000208", "G200000023") == arrival.Arrival(669, 1383, "")
+    assert called["p"]["stationId"] == "202000208" and "6410000" in called["u"]
+    assert arrival.arrival_at("G202000208", "G241007077") == arrival.Arrival(5055, None, "")
+    assert arrival.arrival_at("G202000208", "G111") == arrival.Arrival(None, None, "운행종료")
+    assert arrival.arrival_at("G202000208", "G999") is None
+
+
+def test_stop_open_uses_weekend_window_on_sunday_only():
+    from app.bus.models import Stop
+    from app.route.search_night_route import _stop_open
+    st = Stop("a", "역", 37.5, 127.0, first_min=5 * 60, last_min=60, departs=(5 * 60, 25 * 60), departs_we=(5 * 60 + 30, 24 * 60 + 7))
+    assert _stop_open(st, 24 * 60 + 40)                    # 평일: 00:40 아직 운행(막차 01:00)
+    assert not _stop_open(st, 24 * 60 + 40, weekend=True)  # 일요일·공휴일: 막차 00:07 이라 끝남
+    assert _stop_open(Stop("b", "역", 37.5, 127.0, first_min=5 * 60, last_min=60), 24 * 60 + 40, weekend=True)  # 주말 시간표가 없으면 평일 창
+
+
+def test_arrival_failure_is_not_retried_immediately(monkeypatch):
+    from app.bus import arrival
+    arrival._cache.clear(); arrival._failed.clear()
+    monkeypatch.setattr(arrival.config, "ARRIVAL_KEY", "k")
+    n = {"calls": 0}
+    def boom(*a, **k):
+        n["calls"] += 1
+        raise arrival.httpx.ConnectError("x")
+    monkeypatch.setattr(arrival.httpx, "get", boom)
+    assert arrival.arrival_at("s1", "1") is None and arrival.arrival_at("s1", "2") is None
+    assert n["calls"] == 1   # 두 번째는 실패 직후라 부르지 않는다
+    arrival._failed.clear()

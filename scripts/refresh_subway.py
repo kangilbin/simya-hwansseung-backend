@@ -9,7 +9,7 @@
 
 - 열차마다 지나는 역과 시각이 있어서, 같은 역 순서를 가진 열차를 하나의 '노선'으로 묶는다(예: 1호선 인천→동묘앞행).
   덕분에 '막차가 구로까지만 가는' 경우도 노선별 막차로 정확히 구분된다. 정류장(역) 사이 시간도 실제 시간표에서 계산한다.
-- 평일 시간표만 쓴다(주말·공휴일 시간표는 아직 반영 안 함). 오늘 날짜를 searchDt 로 넣어 현재 유효한 시간표만 받는다.
+- 평일(`평일`)과 주말·공휴일(`주말`) 시간표를 모두 받는다. 오늘 날짜를 searchDt 로 넣어 현재 유효한 시간표만 받는다.
 - 역 좌표는 data/subway_stations.csv(역사마스터)와 역 코드·이름으로 맞춘다. 못 맞춘 역은 빼고 시간으로 다시 계산한다.
 """
 import argparse
@@ -44,6 +44,7 @@ DIRECTIONS = ["상행", "하행", "내선", "외선"]
 FARE = {"신분당선": 2550}
 BASE_FARE = 1550
 WEEKDAY = "평일"
+WEEKEND = "주말"   # 토·일·공휴일이 하나로 온다(공휴일은 앱 서버가 날짜로 판단)
 
 
 def day_min(t: str | None) -> int | None:
@@ -54,40 +55,40 @@ def day_min(t: str | None) -> int | None:
     return (h + 24 if h < 4 else h) * 60 + m
 
 
-def _query(line: str, ud: str, today: str, page: int, size: int) -> str:
+def _query(line: str, ud: str, today: str, page: int, size: int, day: str = WEEKDAY) -> str:
     return (f"{URL}?serviceKey={config.SERVICE_KEY}&dataType=JSON&pageNo={page}&numOfRows={size}&tmprTmtblYn=N"
-            f"&upbdnbSe={quote(ud)}&wkndSe={quote(WEEKDAY)}&lineNm={quote(line)}&searchDt={quote(today + 'T12:00:00')}")
+            f"&upbdnbSe={quote(ud)}&wkndSe={quote(day)}&lineNm={quote(line)}&searchDt={quote(today + 'T12:00:00')}")
 
 
-def probe_total(c: httpx.Client, line: str, ud: str, today: str) -> int:
+def probe_total(c: httpx.Client, line: str, ud: str, today: str, day: str = WEEKDAY) -> int:
     """전체 건수만 확인한다(호출 1회)."""
-    r = c.get(_query(line, ud, today, 1, 1), timeout=60)
+    r = c.get(_query(line, ud, today, 1, 1, day), timeout=60)
     if r.status_code != 200:
         raise RuntimeError(f"{line} {ud}: HTTP {r.status_code} {r.text[:100]}")
     return int(((r.json().get("response") or {}).get("body") or {}).get("totalCount", 0) or 0)
 
 
-def fetch_line(c: httpx.Client, line: str, ud: str, today: str, full: bool, max_age: int, stats: dict) -> list[dict]:
+def fetch_line(c: httpx.Client, line: str, ud: str, today: str, full: bool, max_age: int, stats: dict, day: str = WEEKDAY) -> list[dict]:
     RAW.mkdir(exist_ok=True)
-    f = RAW / f"{line}-{ud}.json"
+    f = RAW / (f"{line}-{ud}.json" if day == WEEKDAY else f"{line}-{ud}-{day}.json")
     if f.exists() and not full:
         cached = json.loads(f.read_text())
         if isinstance(cached, list) and (datetime.now().timestamp() - f.stat().st_mtime) < 2 * 86400:
             # 이전 형식(목록만 저장)이 최근 것이면 건수만 확인해 새 형식으로 바꾼다(전체를 다시 받지 않는다)
             stats["calls"] += 1
-            cached = {"total": probe_total(c, line, ud, today),
+            cached = {"total": probe_total(c, line, ud, today, day),
                       "fetched": datetime.fromtimestamp(f.stat().st_mtime).isoformat(timespec="seconds"), "rows": cached}
             f.write_text(json.dumps(cached, ensure_ascii=False))
         if isinstance(cached, dict) and cached.get("total") is not None:  # 이전 형식(목록만 저장)은 건수를 몰라 한 번 다시 받는다
             age = (datetime.now() - datetime.fromisoformat(cached["fetched"])).days
             stats["calls"] += 1
-            if age <= max_age and probe_total(c, line, ud, today) == cached["total"]:
+            if age <= max_age and probe_total(c, line, ud, today, day) == cached["total"]:
                 stats["reused"] += 1
                 return cached["rows"]
     rows, page = [], 1
     total = 0
     while True:
-        r = c.get(_query(line, ud, today, page, 1000), timeout=90)
+        r = c.get(_query(line, ud, today, page, 1000, day), timeout=90)
         stats["calls"] += 1
         if r.status_code != 200:
             raise RuntimeError(f"{line} {ud} p{page}: HTTP {r.status_code} {r.text[:100]}")
@@ -184,26 +185,54 @@ def main() -> int:
         print("TAGO_SERVICE_KEY 가 backend/.env 에 없습니다.")
         return 1
     today = datetime.now().strftime("%Y-%m-%d")
-    rows_by_key = {}
     stats = {"calls": 0, "reused": 0, "fetched": 0}
-    with httpx.Client() as c:
+
+    def collect(c: httpx.Client, day: str) -> dict | None:
+        """모든 노선·방향의 시간표 행을 모은다. 실패하면 None(받은 것은 파일에 저장돼 있어 다시 실행하면 이어받는다)."""
+        out = {}
         for line in LINES:
             for ud in DIRECTIONS:
                 try:
                     if a.offline:   # 저장된 파일만 읽는다(호출 0회)
-                        f = RAW / f"{line}-{ud}.json"
+                        f = RAW / (f"{line}-{ud}.json" if day == WEEKDAY else f"{line}-{ud}-{day}.json")
                         cached = json.loads(f.read_text()) if f.exists() else {}
                         rows = cached.get("rows", []) if isinstance(cached, dict) else cached
                     else:
-                        rows = fetch_line(c, line, ud, today, a.full, a.max_age, stats)
+                        rows = fetch_line(c, line, ud, today, a.full, a.max_age, stats, day)
                 except (RuntimeError, httpx.HTTPError) as e:
-                    print(f"  ! {line} {ud}: {str(e)[:100]}\n받은 것은 data/subway_rows 에 저장돼 있어요. 다시 실행하면 이어받습니다.")
-                    return 3
+                    print(f"  ! {day} {line} {ud}: {str(e)[:100]}\n받은 것은 data/subway_rows 에 저장돼 있어요. 다시 실행하면 이어받습니다.")
+                    return None
                 if rows:
-                    rows_by_key[(line, ud)] = rows
-                    print(f"  {line} {ud}: {len(rows)}행")
+                    out[(line, ud)] = rows
+                    print(f"  [{day}] {line} {ud}: {len(rows)}행")
+        return out
+
+    with httpx.Client() as c:
+        rows_by_key = collect(c, WEEKDAY)
+        if rows_by_key is None:
+            return 3
+        weekend_rows = collect(c, WEEKEND)
+        if weekend_rows is None:
+            return 3
     print(f"\n호출 {stats['calls']}회: 캐시 재사용 {stats['reused']}곳 / 새로 받음 {stats['fetched']}곳")
     routes, st = build_routes(rows_by_key)
+    if weekend_rows:   # 같은 노선(호선·방향·역 순서)의 주말 출발 시각을 역별로 붙인다. 평일에 없는 패턴은 무시한다
+        wk_routes, _ = build_routes(weekend_rows)
+        # 주말은 운행 패턴(역 순서)이 평일과 달라 노선이 통째로 같지 않을 수 있다 → ① 같은 노선(id) ② 같은 노선명(호선+행선지)의 같은 역 순으로 붙인다
+        by_name: dict[tuple[str, str], set[int]] = {}
+        for w in wk_routes.values():
+            for s in w["stops"]:
+                by_name.setdefault((w["name"], s["id"]), set()).update(s["departs"])
+        stops_total = stops_hit = 0
+        for rid, r in routes.items():
+            same = {s["id"]: s["departs"] for s in (wk_routes.get(rid) or {}).get("stops", [])}
+            for s in r["stops"]:
+                stops_total += 1
+                d = same.get(s["id"]) or sorted(by_name.get((r["name"], s["id"]), ()))
+                if d:
+                    s["departs_we"] = list(d)
+                    stops_hit += 1
+        print(f"주말 시간표를 붙인 정류장: {stops_hit}/{stops_total}")
     OUT.write_text(json.dumps(routes, ensure_ascii=False))
     print(f"\n열차 {st['trains']}대 → 노선 {st['patterns']}개, 역 {len(st['stations'])}곳 중 좌표 맞춤 {len(st['matched'])}곳")
     old = db_snapshot()

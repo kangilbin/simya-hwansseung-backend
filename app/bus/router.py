@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.db import session as db
 
+from .arrival import arrival_at
 from .repo import nearby_stops
 
 router = APIRouter(prefix="/v1/stops", tags=["bus"])
@@ -19,3 +20,12 @@ async def nearby(
         raise HTTPException(503, "DB 가 설정되지 않았습니다")
     async for s in db.get_session():
         return await nearby_stops(s, lat, lng, radius_m, limit)
+
+
+@router.get("/arrival")
+def arrival(stop_id: str = Query(min_length=1, max_length=20), route_id: str = Query(min_length=1, max_length=20)):
+    """서울·경기 버스 한 노선의 지금 도착 정보(초). 앱이 30초마다 불러 카운트다운을 바로잡는다. 못 받으면 live=false."""
+    a = arrival_at(stop_id, route_id)
+    if a is None:
+        return {"live": False, "sec1": None, "sec2": None, "note": ""}
+    return {"live": True, "sec1": a.sec1, "sec2": a.sec2, "note": a.note}
