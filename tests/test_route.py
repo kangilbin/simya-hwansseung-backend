@@ -169,15 +169,15 @@ def test_걸어갈_수_있으면_길찾기를_부르지_않는다():
     assert leg.walk and fake.calls == 0
 
 
-def test_day_fare_from_directions_replaces_distance_formula():
+def test_api_fare_from_directions_is_final_without_extra_surcharge():
     day, night = datetime(2026, 12, 23, 14, 0), datetime(2026, 12, 23, 0, 30)
-    assert estimate_fare(5000, day, day_fare=9200) == 9200            # 네이버 주간 요금 그대로
-    assert estimate_fare(5000, night, day_fare=9200) == 12900         # ×1.4 후 100원 단위
-    assert estimate_fare(5000, day, True, day_fare=9200) == 11000     # 시계외 +20%
+    assert estimate_fare(5000, day, api_fare=9200) == 9200            # 네이버 요금은 할증까지 반영된 값이라 그대로
+    assert estimate_fare(5000, night, True, api_fare=9200) == 9200    # 심야·시계외여도 다시 얹지 않는다
+    assert estimate_fare(5000, day, api_fare=9240) == 9200            # 100원 단위로만 맞춤
     assert estimate_fare(5000, day) == 7400                            # base_fare 없으면 기존 식
 
 
-def test_택시_구간은_길찾기가_준_기본요금을_쓰고_심야_할증을_얹는다():
+def test_택시_구간은_길찾기가_준_요금을_그대로_쓴다():
     from app.route.schemas import Place
     from app.route.search_night_route import _taxi_leg
 
@@ -185,7 +185,7 @@ def test_택시_구간은_길찾기가_준_기본요금을_쓰고_심야_할증�
     fake = FakeDirections(taxi_fare=9200)
     day = _taxi_leg("출발", 37.5, 127.0, dest, datetime(2026, 12, 23, 14, 0), directions=fake)
     night = _taxi_leg("출발", 37.5, 127.0, dest, datetime(2026, 12, 24, 0, 30), directions=fake)
-    assert day.exact and day.fare == 9200 and night.fare == 12900
+    assert day.exact and day.fare == 9200 and night.fare == 9200
 
 
 def test_네이버_길찾기_응답에서_택시요금을_읽고_없으면_None(tmp_path, monkeypatch):

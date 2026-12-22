@@ -23,10 +23,13 @@ def night_multiplier(at: datetime) -> float:
 OUT_OF_CITY_SURCHARGE = 0.2   # 시계외 할증: 서울 시계를 넘어 운행할 때 20%(심야 할증과 합산)
 
 
-def estimate_fare(distance_m: float, at: datetime, cross_city: bool = False, day_fare: int | None = None) -> int:
-    """day_fare: 길찾기 API가 준 주간 총요금(거리 포함). 있으면 거리식 대신 쓰고 할증만 얹는다."""
+def estimate_fare(distance_m: float, at: datetime, cross_city: bool = False, api_fare: int | None = None) -> int:
+    """api_fare: 길찾기 API(네이버 taxiFare)가 준 요금. 심야·시계외 할증까지 이미 반영된 값이라
+    있으면 그대로 쓰고 할증을 다시 얹지 않는다. 없으면 거리식에 할증을 얹어 추정한다."""
+    if api_fare is not None:
+        return int(round(api_fare / 100.0)) * 100
     extra = max(0.0, distance_m - BASE_DISTANCE_M)
-    fare = float(day_fare) if day_fare is not None else BASE_FARE + (extra / STEP_M) * STEP_FARE
+    fare = BASE_FARE + (extra / STEP_M) * STEP_FARE
     fare *= night_multiplier(at) + (OUT_OF_CITY_SURCHARGE if cross_city else 0.0)
     return int(round(fare / 100.0)) * 100  # 100원 단위
 
