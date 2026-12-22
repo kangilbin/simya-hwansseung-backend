@@ -17,7 +17,7 @@ from app.bus.provider import BusProvider
 from app.core.geo import haversine_m, road_distance_m
 from app.core.region import in_seoul
 from app.taxi.directions import Directions
-from app.taxi.fare import estimate_fare, estimate_minutes, night_multiplier
+from app.taxi.fare import STEP_M, estimate_fare, estimate_minutes, night_multiplier
 
 from .schemas import BusLeg, Place, RouteOption, SearchResponse, StopPoint, TaxiLeg
 
@@ -61,6 +61,7 @@ _hub_cache: dict[int, dict[str, str]] = {}
 
 def clear_hub_cache() -> None:
     _hub_cache.clear()
+    _grid_cache.clear()
 
 
 def _hubs(provider: BusProvider) -> dict[str, str]:
@@ -70,8 +71,22 @@ def _hubs(provider: BusProvider) -> dict[str, str]:
     return _hub_cache[key]
 
 
+class _CandMixin:
+    """직행(Cand)과 환승(TCand) 후보가 같이 쓰는 시간·요금 계산. 하위 클래스는 walk_m/taxi_m/fare/alight_stop/transit_min 을 준다."""
+
+    @property
+    def walk_min(self) -> int:
+        return round(self.walk_m / WALK_M_PER_MIN)
+
+    def est_minutes(self) -> int:
+        return self.transit_min + _last_leg_min(self.taxi_m)
+
+    def est_fare(self, dest: Place, at: datetime) -> int:
+        return _est_fare(self.fare, self.alight_stop, self.taxi_m, dest, at)
+
+
 @dataclass(frozen=True)
-class Cand:
+class Cand(_CandMixin):
     """한 노선에서 고른 '여기서 타서 여기서 내린다' 후보(추정값 포함)."""
     route: BusRoute
     board_i: int
@@ -81,10 +96,6 @@ class Cand:
     ride_min: int
     taxi_m: float          # 내린 곳 → 목적지 추정 도로 거리
     note: str
-
-    @property
-    def walk_min(self) -> int:
-        return round(self.walk_m / WALK_M_PER_MIN)
 
     @property
     def key(self) -> tuple:
@@ -102,20 +113,18 @@ class Cand:
     def transit_min(self) -> int:
         return self.walk_min + self.wait_min + self.ride_min
 
-    def last_leg_min(self) -> int:
-        return _last_leg_min(self.taxi_m)
-
-    def est_minutes(self) -> int:
-        return self.transit_min + self.last_leg_min()
-
-    def est_fare(self, dest: Place, at: datetime) -> int:
-        return _est_fare(self.fare, self.alight_stop, self.taxi_m, dest, at)
-
 
 def _pick_cheapest(items, fare, minutes):
     """최소비용: 가장 싼 요금에서 FARE_TIE_WON 이내인 것들 중 가장 빠른 것."""
     lo = min(fare(i) for i in items)
     return min((i for i in items if fare(i) <= lo + FARE_TIE_WON), key=lambda i: (minutes(i), fare(i)))
+
+
+def _stop_open(stop, minute: int) -> bool:
+    """이 정류소의 첫차·막차 시간창에 minute(자정 기준 분)이 들어가는가. 시간창을 모르면 열려 있다고 본다."""
+    if stop.first_min is None or stop.last_min is None:
+        return True
+    return in_window(stop.first_min, stop.last_min, minute % 1440)
 
 
 def _last_leg_min(taxi_m: float) -> int:
@@ -129,7 +138,7 @@ def _est_fare(transit_fare: int, alight, taxi_m: float, dest: Place, at: datetim
 
 
 @dataclass(frozen=True)
-class TCand:
+class TCand(_CandMixin):
     """환승 1회 후보: A 노선으로 가다 내려서 걸어 B 노선으로 갈아타고, 내린 곳에서 목적지까지 택시(또는 도보).
     버스·지하철 어느 조합이든 같은 규칙이다."""
     a: BusRoute
@@ -146,10 +155,6 @@ class TCand:
     ride_b: int
     taxi_m: float
     note: str
-
-    @property
-    def walk_min(self) -> int:
-        return round(self.walk_m / WALK_M_PER_MIN)
 
     @property
     def tr_min(self) -> int:
@@ -172,12 +177,6 @@ class TCand:
     def transit_min(self) -> int:
         return self.walk_min + self.wait_a + self.ride_a + self.tr_min + self.wait_b + self.ride_b
 
-    def est_minutes(self) -> int:
-        return self.transit_min + _last_leg_min(self.taxi_m)
-
-    def est_fare(self, dest: Place, at: datetime) -> int:
-        return _est_fare(self.fare, self.alight_stop, self.taxi_m, dest, at)
-
 
 # ---- 환승 탐색 ---------------------------------------------------------------------------------
 _CELL_LAT, _CELL_LNG = 0.003, 0.0038   # 격자 한 칸 약 330m
@@ -197,6 +196,7 @@ def _grid(routes: list[BusRoute]) -> dict[tuple[int, int], list[tuple[int, int]]
     for ri, r in enumerate(routes):
         for si, st in enumerate(r.stops):
             g.setdefault(_cell(st.lat, st.lng), []).append((ri, si))
+    _grid_cache.clear()   # 격자는 현재 노선 목록 것 하나만 둔다(옛 목록 전체가 메모리에 남지 않게)
     _grid_cache[id(routes)] = (routes, g)
     return g
 
@@ -231,9 +231,8 @@ def _transfer_cands(
         r, st = routes[ri], routes[ri].stops[si]
         if NO_STOP.search(st.name) or not r.is_running(at):
             continue
-        if st.first_min is not None and st.last_min is not None:
-            if not in_window(st.first_min, st.last_min, (now_min + round(w / WALK_M_PER_MIN)) % 1440):
-                continue
+        if not _stop_open(st, now_min + round(w / WALK_M_PER_MIN)):
+            continue
         if ri not in boards or w < boards[ri][1]:
             boards[ri] = (si, w)
 
@@ -258,7 +257,7 @@ def _transfer_cands(
             d = road_distance_m(z.lat, z.lng, dest.lat, dest.lng)
             if d < direct_m:
                 item = (zj, ride, d, note)
-                kc, kf = (round(d / 131), ride), (ride + _last_leg_min(d), round(d / 131))
+                kc, kf = (round(d / STEP_M), ride), (ride + _last_leg_min(d), round(d / STEP_M))
                 if cheap is None or kc < cheap[0]:
                     cheap = (kc, item)
                 if fast is None or kf < fast[0]:
@@ -287,8 +286,8 @@ def _transfer_cands(
                     if yj >= len(b.stops) - 1 or NO_STOP.search(sy.name) or not b.is_running(at):
                         continue
                     tr_m = dist * TRANSFER_DETOUR
-                    arrive = (now_min + walk_min + wait_a + ride_a + round(tr_m / WALK_M_PER_MIN) + TRANSFER_BASE_MIN) % 1440
-                    if sy.first_min is not None and sy.last_min is not None and not in_window(sy.first_min, sy.last_min, arrive):
+                    arrive = now_min + walk_min + wait_a + ride_a + round(tr_m / WALK_M_PER_MIN) + TRANSFER_BASE_MIN
+                    if not _stop_open(sy, arrive):
                         continue  # 갈아탈 시각에 B 노선 막차가 지났다
                     for pick in set(alights(rj, yj)) - {None}:
                         zj, ride_b, d, note = pick
@@ -320,11 +319,8 @@ def _route_candidates(
     fastest: tuple[tuple, Cand] | None = None
     for board_i, walk in boards:
         walk_min = round(walk / WALK_M_PER_MIN)
-        b = stops[board_i]
-        if b.first_min is not None and b.last_min is not None:
-            # 걸어서 닿는 시각에 이미 막차가 지났거나 첫차 전이면 탈 수 없다
-            if not in_window(b.first_min, b.last_min, (at.hour * 60 + at.minute + walk_min) % 1440):
-                continue
+        if not _stop_open(stops[board_i], at.hour * 60 + at.minute + walk_min):
+            continue  # 걸어서 닿는 시각에 이미 막차가 지났거나 첫차 전이면 탈 수 없다
         for j in range(board_i + 1, min(len(stops), board_i + 1 + MAX_RIDE_STOPS)):
             ride_min = round((j - board_i) * route.avg_stop_minutes)
             if ride_min > MAX_RIDE_MIN:
@@ -338,8 +334,8 @@ def _route_candidates(
             d = road_distance_m(s.lat, s.lng, dest.lat, dest.lng)
             if d < direct_m:  # 출발지보다 목적지에 가까워지는 곳만(안 가까워지면 버스를 탈 이유가 없다)
                 c = Cand(route, board_i, j, walk, wait, ride_min, d, note)
-                k_cheap = (round(d / 131), c.est_minutes())   # 택시 요금은 131m 마다 100원 → 가까울수록 싸다
-                k_fast = (c.est_minutes(), round(d / 131))
+                k_cheap = (round(d / STEP_M), c.est_minutes())
+                k_fast = (c.est_minutes(), round(d / STEP_M))
                 if cheapest is None or k_cheap < cheapest[0]:
                     cheapest = (k_cheap, c)
                 if fastest is None or k_fast < fastest[0]:
@@ -359,7 +355,9 @@ def _alt_routes(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRo
         ids = [s.id for s in r.stops]
         if b in ids and a in ids and ids.index(b) < ids.index(a):
             out.append(r.name)
-    return out[:5]
+            if len(out) == 5:
+                break
+    return out
 
 
 def _bus_leg(
@@ -416,8 +414,9 @@ def search_night_route(
     cands.extend(_transfer_cands(routes, origin, dest, at, direct_m, hubs))
     picks: dict[tuple, Cand | TCand] = {}
     if cands:
-        for c in (_pick_cheapest(cands, lambda c: c.est_fare(dest, at), lambda c: c.est_minutes()),
-                  min(cands, key=lambda c: (c.est_minutes(), c.est_fare(dest, at)))):
+        fare = {id(c): c.est_fare(dest, at) for c in cands}
+        for c in (_pick_cheapest(cands, lambda c: fare[id(c)], lambda c: c.est_minutes()),
+                  min(cands, key=lambda c: (c.est_minutes(), fare[id(c)]))):
             picks[c.key] = c
 
     # 3) 고른 후보와 택시만 타는 경우의 택시 구간만 실제 도로로 바로잡는다(최대 3번, 병렬)
