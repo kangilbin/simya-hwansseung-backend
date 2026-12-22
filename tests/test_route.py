@@ -120,9 +120,10 @@ def test_도로거리_보정은_짧은_거리일수록_크다():
 
 class FakeDirections:
     """길찾기 대역: 직선거리의 1.5배를 도로 거리로 돌려주고 호출 횟수를 센다."""
-    def __init__(self, fail: bool = False):
+    def __init__(self, fail: bool = False, taxi_fare: int | None = None):
         self.calls = 0
         self.fail = fail
+        self.taxi_fare = taxi_fare
 
     def road(self, a_lat, a_lng, b_lat, b_lng):
         from app.core.geo import haversine_m
@@ -130,7 +131,7 @@ class FakeDirections:
         if self.fail:
             return None
         d = int(haversine_m(a_lat, a_lng, b_lat, b_lng) * 1.5)
-        return Road(distance_m=d, duration_s=600, path=((a_lat, a_lng), (b_lat, b_lng)))
+        return Road(distance_m=d, duration_s=600, path=((a_lat, a_lng), (b_lat, b_lng)), taxi_fare=self.taxi_fare)
 
 
 FAR_FROM_STOP = {**GANGNAM_GURO, "destination": {"name": "구로 안쪽", "lat": 37.4650, "lng": 126.8850}}   # 구로디지털단지역에서 택시가 필요한 거리
@@ -166,3 +167,43 @@ def test_걸어갈_수_있으면_길찾기를_부르지_않는다():
     leg = _taxi_leg("판교역", 37.3950, 127.1110, Place(name="판교역", lat=37.3948, lng=127.1112),
                     datetime(2026, 12, 22, 0, 40), allow_walk=True, directions=fake)
     assert leg.walk and fake.calls == 0
+
+
+def test_day_fare_from_directions_replaces_distance_formula():
+    day, night = datetime(2026, 12, 23, 14, 0), datetime(2026, 12, 23, 0, 30)
+    assert estimate_fare(5000, day, day_fare=9200) == 9200            # 네이버 주간 요금 그대로
+    assert estimate_fare(5000, night, day_fare=9200) == 12900         # ×1.4 후 100원 단위
+    assert estimate_fare(5000, day, True, day_fare=9200) == 11000     # 시계외 +20%
+    assert estimate_fare(5000, day) == 7400                            # base_fare 없으면 기존 식
+
+
+def test_택시_구간은_길찾기가_준_기본요금을_쓰고_심야_할증을_얹는다():
+    from app.route.schemas import Place
+    from app.route.search_night_route import _taxi_leg
+
+    dest = Place(name="목적지", lat=37.51, lng=127.01)
+    fake = FakeDirections(taxi_fare=9200)
+    day = _taxi_leg("출발", 37.5, 127.0, dest, datetime(2026, 12, 23, 14, 0), directions=fake)
+    night = _taxi_leg("출발", 37.5, 127.0, dest, datetime(2026, 12, 24, 0, 30), directions=fake)
+    assert day.exact and day.fare == 9200 and night.fare == 12900
+
+
+def test_네이버_길찾기_응답에서_택시요금을_읽고_없으면_None(tmp_path, monkeypatch):
+    import httpx
+    from app.taxi.directions import NaverDirections
+
+    def fake_get(summary):
+        def _get(url, **kw):
+            body = {"code": 0, "route": {"traoptimal": [{"summary": summary, "path": [[127.0, 37.5], [127.01, 37.51]]}]}}
+            return httpx.Response(200, json=body)
+        return _get
+
+    def make():
+        return NaverDirections("id", "secret", 100, tmp_path / "usage.json")
+
+    monkeypatch.setattr(httpx, "get", fake_get({"distance": 5000, "duration": 600000, "taxiFare": 9200}))
+    r = make().road(37.5, 127.0, 37.51, 127.01)
+    assert (r.distance_m, r.duration_s, r.taxi_fare) == (5000, 600, 9200)
+
+    monkeypatch.setattr(httpx, "get", fake_get({"distance": 5000, "duration": 600000, "taxiFare": 0}))
+    assert make().road(37.5, 127.0, 37.51, 127.01).taxi_fare is None

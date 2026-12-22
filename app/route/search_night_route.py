@@ -40,11 +40,12 @@ def _taxi_leg(
                        minutes=max(1, round(est / WALK_M_PER_MIN)), fare=0, deeplink="", walk=True)
     road = directions.road(a_lat, a_lng, dest.lat, dest.lng) if directions else None
     d = road.distance_m if road else est
+    day_fare = road.taxi_fare if road else None
     cross_city = in_seoul(a_lat, a_lng) != in_seoul(dest.lat, dest.lng)
     link = f"kakaot://launch?type=taxi&origin={a_lat},{a_lng}&dest={dest.lat},{dest.lng}"
     return TaxiLeg(
         from_name=name, from_lat=a_lat, from_lng=a_lng,
-        distance_m=int(d), minutes=estimate_minutes(d), fare=estimate_fare(d, at, cross_city),
+        distance_m=int(d), minutes=estimate_minutes(d), fare=estimate_fare(d, at, cross_city, day_fare),
         deeplink=link + f"&dest_name={quote(dest.name)}",
         exact=road is not None, path=[list(p) for p in road.path] if road else [],
     )

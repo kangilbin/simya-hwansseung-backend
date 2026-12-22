@@ -1,4 +1,5 @@
-"""서울 중형택시 요금 추정(2023-02 개정 기준). 요금표는 이 파일에만 둔다."""
+"""서울 중형택시 요금 추정(2023-02 개정 기준). 거리식 요금표와 할증은 이 파일에만 둔다.
+길찾기 API가 주간 기준 요금을 주면 그 값을 우선 쓰고 할증만 여기서 얹는다."""
 from datetime import datetime
 
 BASE_FARE = 4800
@@ -22,9 +23,10 @@ def night_multiplier(at: datetime) -> float:
 OUT_OF_CITY_SURCHARGE = 0.2   # 시계외 할증: 서울 시계를 넘어 운행할 때 20%(심야 할증과 합산)
 
 
-def estimate_fare(distance_m: float, at: datetime, cross_city: bool = False) -> int:
+def estimate_fare(distance_m: float, at: datetime, cross_city: bool = False, day_fare: int | None = None) -> int:
+    """day_fare: 길찾기 API가 준 주간 총요금(거리 포함). 있으면 거리식 대신 쓰고 할증만 얹는다."""
     extra = max(0.0, distance_m - BASE_DISTANCE_M)
-    fare = BASE_FARE + (extra / STEP_M) * STEP_FARE
+    fare = float(day_fare) if day_fare is not None else BASE_FARE + (extra / STEP_M) * STEP_FARE
     fare *= night_multiplier(at) + (OUT_OF_CITY_SURCHARGE if cross_city else 0.0)
     return int(round(fare / 100.0)) * 100  # 100원 단위
 

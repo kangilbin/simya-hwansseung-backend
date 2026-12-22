@@ -24,6 +24,7 @@ class Road:
     distance_m: int
     duration_s: int
     path: tuple[tuple[float, float], ...]   # (lat, lng)
+    taxi_fare: int | None = None            # 네이버가 계산한 주간 기준 택시요금(없으면 None)
 
 
 class Directions(Protocol):
@@ -44,47 +45,6 @@ class NaverDirections:
         self._timeout = timeout
         self._cache: OrderedDict[tuple, Road] = OrderedDict()
         self._lock = threading.Lock()
-
-    def road(self, a_lat: float, a_lng: float, b_lat: float, b_lng: float) -> Road | None: ...
-
-
-def _decimate(points: list[tuple[float, float]], limit: int = MAX_PATH_POINTS) -> tuple[tuple[float, float], ...]:
-    if len(points) <= limit:
-        return tuple(points)
-    step = (len(points) - 1) / (limit - 1)
-    return tuple(points[round(i * step)] for i in range(limit))
-
-
-class NaverDirections:
-    def __init__(self, client_id: str, secret: str, monthly_limit: int, usage_file: Path, timeout: float = 4.0):
-        self._headers = {"X-NCP-APIGW-API-KEY-ID": client_id, "X-NCP-APIGW-API-KEY": secret}
-        self._counter = MonthlyCounter(usage_file, monthly_limit)
-        self._timeout = timeout
-        self._cache: OrderedDict[tuple, Road] = OrderedDict()
-        self._lock = threading.Lock()
-
-    # --- 월 사용량(재시작해도 이어지도록 파일에 저장) ---
-    def _month(self) -> str:
-        return datetime.now().strftime("%Y-%m")
-
-    def _used(self) -> int:
-        try:
-            d = json.loads(self._usage_file.read_text())
-        except (OSError, ValueError):
-            return 0
-        return d.get("count", 0) if d.get("month") == self._month() else 0
-
-    def _count_call(self) -> bool:
-        """호출 1회를 센다. 상한에 닿았으면 False(호출하지 않는다)."""
-        with self._lock:
-            used = self._used()
-            if used >= self._limit:
-                return False
-            try:
-                self._usage_file.write_text(json.dumps({"month": self._month(), "count": used + 1}))
-            except OSError:
-                pass
-            return True
 
     def road(self, a_lat: float, a_lng: float, b_lat: float, b_lng: float) -> Road | None:
         key = (round(a_lat, 4), round(a_lng, 4), round(b_lat, 4), round(b_lng, 4))  # 약 10m 단위로 같은 곳이면 재사용
@@ -109,6 +69,7 @@ class NaverDirections:
             road = Road(
                 distance_m=int(leg["summary"]["distance"]),
                 duration_s=int(leg["summary"]["duration"]) // 1000,
+                taxi_fare=int(leg["summary"].get("taxiFare") or 0) or None,
                 path=_decimate([(p[1], p[0]) for p in leg["path"]]),   # 응답은 [경도, 위도]
             )
         except (httpx.HTTPError, ValueError, KeyError, IndexError):
