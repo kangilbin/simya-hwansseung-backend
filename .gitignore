@@ -21,3 +21,5 @@ data/refresh_state*.json
 data/directions_usage.json
 data/naver_search_usage.json
 data/geocode_usage.json
+data/gg_base/
+data/subway_usage.json
