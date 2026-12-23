@@ -39,7 +39,7 @@ def _decimate(points: list[tuple[float, float]], limit: int = MAX_PATH_POINTS) -
 
 
 class NaverDirections:
-    def __init__(self, client_id: str, secret: str, monthly_limit: int, usage_file: Path, timeout: float = 4.0):
+    def __init__(self, client_id: str, secret: str, monthly_limit: int, usage_file: Path, timeout: float = 1.5):
         self._headers = {"X-NCP-APIGW-API-KEY-ID": client_id, "X-NCP-APIGW-API-KEY": secret}
         self._counter = MonthlyCounter(usage_file, monthly_limit)
         self._timeout = timeout

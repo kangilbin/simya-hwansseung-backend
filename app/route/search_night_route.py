@@ -213,12 +213,15 @@ def _grid(routes: list[BusRoute]) -> dict[tuple[int, int], list[tuple[int, int]]
 def _near(routes: list[BusRoute], grid, lat: float, lng: float, radius_m: float):
     """(lat, lng) 에서 radius_m 직선거리 안의 정류장 (노선 번호, 정류장 번호, 거리)."""
     ci, cj = _cell(lat, lng)
+    max_dlat, max_dlng = radius_m / 110_000, radius_m / 80_000   # 이보다 벌어지면 반경 밖(거리 계산 생략용, 수도권 위도 기준 여유값)
     di = int(radius_m / 111_000 / _CELL_LAT) + 1
     dj = int(radius_m / 88_000 / _CELL_LNG) + 1
     for i in range(ci - di, ci + di + 1):
         for j in range(cj - dj, cj + dj + 1):
             for ri, si in grid.get((i, j), ()):
                 st = routes[ri].stops[si]
+                if abs(st.lat - lat) > max_dlat or abs(st.lng - lng) > max_dlng:
+                    continue
                 d = haversine_m(lat, lng, st.lat, st.lng)
                 if d <= radius_m:
                     yield ri, si, d
@@ -234,6 +237,7 @@ def _transfer_cands(
     near_dest = {ri for ri, _, _ in _near(routes, grid, dest.lat, dest.lng, NEAR_DEST_M)}
     if not near_dest:
         return []
+    b_grid = {cell: kept for cell, items in grid.items() if (kept := [x for x in items if x[0] in near_dest])}
 
     # A 노선마다, 출발지에서 가장 가깝고 지금 탈 수 있는 승차 정류장 하나
     boards: dict[int, tuple[int, float]] = {}
@@ -288,8 +292,8 @@ def _transfer_cands(
                 break
             sx = a.stops[xi]
             if not NO_STOP.search(sx.name):
-                for rj, yj, dist in _near(routes, grid, sx.lat, sx.lng, TRANSFER_M):
-                    if rj == ai or rj not in near_dest:
+                for rj, yj, dist in _near(routes, b_grid, sx.lat, sx.lng, TRANSFER_M):
+                    if rj == ai:
                         continue
                     b = routes[rj]
                     sy = b.stops[yj]
@@ -312,16 +316,20 @@ def _transfer_cands(
     return [cheap] if fast is cheap else [cheap, fast]
 
 
+def _boards(routes: list[BusRoute], origin: Place) -> list[tuple[BusRoute, list[tuple[int, float]]]]:
+    """출발지에서 걸어갈 수 있는 정류장이 있는 노선과 그 (정류장 번호, 도보 거리). 노선·정류장 순서는 원래 목록 그대로."""
+    found: dict[int, list[tuple[int, float]]] = {}
+    for ri, si, w in _near(routes, _grid(routes), origin.lat, origin.lng, MAX_WALK_M):
+        found.setdefault(ri, []).append((si, w))
+    return [(routes[ri], sorted(found[ri])) for ri in sorted(found)]
+
+
 def _route_candidates(
-    route: BusRoute, origin: Place, dest: Place, at: datetime, direct_m: float, hubs: dict[str, str],
+    route: BusRoute, near: list[tuple[int, float]], dest: Place, at: datetime, direct_m: float, hubs: dict[str, str],
 ) -> tuple[Cand, Cand] | None:
     """이 노선의 (가장 싼 후보, 가장 빠른 후보). 탈 수 없으면 None."""
     stops = route.stops
-    boards = [
-        (i, w) for i, s in enumerate(stops)
-        if not NO_STOP.search(s.name)  # 이 버스가 서지 않는 정류장에서는 탈 수 없다
-        and (w := haversine_m(origin.lat, origin.lng, s.lat, s.lng)) <= MAX_WALK_M
-    ]
+    boards = [(i, w) for i, w in near if not NO_STOP.search(stops[i].name)]  # 이 버스가 서지 않는 정류장에서는 탈 수 없다
     if not boards:
         return None
     wait = route.interval_min // 2
@@ -488,8 +496,8 @@ def search_night_route(
 
     # 1) 노선마다 (가장 싼, 가장 빠른) 후보 → 2) 전체에서 최소비용·최단시간 후보 하나씩
     cands: list[Cand] = []
-    for route in routes:
-        if route.is_running(at) and (pair := _route_candidates(route, origin, dest, at, direct_m, hubs)):
+    for route, near in _boards(routes, origin):
+        if route.is_running(at) and (pair := _route_candidates(route, near, dest, at, direct_m, hubs)):
             cands.extend(pair)
     cands.extend(_transfer_cands(routes, origin, dest, at, direct_m, hubs))
     picks: dict[tuple, Cand | TCand] = {}
