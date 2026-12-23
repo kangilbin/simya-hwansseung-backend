@@ -20,7 +20,11 @@ _load_dotenv()
 
 # data.go.kr 에서 복사한 인코딩 키 그대로(%2F, %3D 포함)를 쓴다.
 SERVICE_KEY = os.environ.get("TAGO_SERVICE_KEY", "")
-SEOUL_OPENAPI_KEY = os.environ.get("SEOUL_OPENAPI_KEY", "")  # 서울 열린데이터광장(서울 지하철 실시간 도착 연동 예정, 아직 쓰지 않음)
+SEOUL_OPENAPI_KEY = os.environ.get("SEOUL_OPENAPI_KEY", "")  # 서울 열린데이터광장 실시간 지하철 인증키
+# 지하철 실시간 도착. 앱 화면이 준비되기 전에는 꺼 둔다(SUBWAY_LIVE=1 로 켠다).
+SUBWAY_LIVE = os.environ.get("SUBWAY_LIVE", "") == "1"
+SUBWAY_DAILY_LIMIT = int(os.environ.get("SUBWAY_DAILY_LIMIT", "950"))   # 한도 1,000건. 활용사례 등록 뒤 올린다
+SUBWAY_USAGE_FILE = _ROOT / "data" / "subway_usage.json"
 # 네이버 클라우드 Maps(길찾기 Directions 5). 비어 있으면 길찾기를 쓰지 않고 직선 기반 추정으로만 계산한다.
 NAVER_MAPS_CLIENT_ID = os.environ.get("NAVER_MAPS_CLIENT_ID", "")
 NAVER_MAPS_CLIENT_SECRET = os.environ.get("NAVER_MAPS_CLIENT_SECRET", "")

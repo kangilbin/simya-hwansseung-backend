@@ -313,12 +313,14 @@ def test_live_arrival_attached_for_seoul_bus_only(monkeypatch):
     from app.bus.models import BusRoute, Stop
     from app.route import search_night_route as m
     monkeypatch.setattr(m, "arrival_at", lambda sid, rid: arrival.Arrival(240, 720, "") if (sid, rid) == ("118000021", "100100410") else None)
+    at = datetime.now(m.KST)
     bus = BusRoute("100100410", "502", 1550, (Stop("118000021", "가", 37.5, 127.0), Stop("x", "나", 37.5, 127.03)), kind="regular")
-    assert m._live(bus, 0) == dict(live=True, live_sec1=240, live_sec2=720, live_note="")
+    assert m._live(bus, 0, 1, [], at) == dict(live=True, live_sec1=240, live_sec2=720, live_note="")
+    monkeypatch.setattr(m.config, "SUBWAY_LIVE", False)
     sub = BusRoute("S1", "2호선", 1550, bus.stops, kind="subway")
-    assert m._live(sub, 0) == {}   # 지하철은 실시간 도착을 붙이지 않는다
+    assert m._live(sub, 0, 1, [], at) == {}   # 꺼 둔 상태에서는 지하철에 붙이지 않는다
     other = BusRoute("999", "999", 1550, bus.stops, kind="regular")
-    assert m._live(other, 0) == {}   # 못 받으면 빈 값 → 배차 간격 안내
+    assert m._live(other, 0, 1, [], at) == {}   # 못 받으면 빈 값 → 배차 간격 안내
 
 
 def test_arrival_parse_and_fallback(monkeypatch):

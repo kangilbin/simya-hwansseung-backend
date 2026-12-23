@@ -14,9 +14,11 @@ from zoneinfo import ZoneInfo
 import holidays
 
 from app.bus.arrival import arrival_at
+from app.bus.subway_arrival import subway_arrival
 from app.bus.hubs import NO_STOP, alight_note, build_index
 from app.bus.models import BusRoute, in_window
 from app.bus.provider import BusProvider
+from app.core import config
 from app.core.geo import haversine_m, road_distance_m
 from app.core.region import in_seoul
 from app.taxi.directions import Directions
@@ -421,11 +423,17 @@ def _live_targets(c: Cand | TCand) -> list[tuple[BusRoute, int]]:
     return [(r, i) for r, i in legs if _live_wanted(r)]
 
 
-def _live(route: BusRoute, board_i: int) -> dict:
-    """서울·경기 버스면 실시간 도착을 붙인다(지하철 제외). 못 받으면 빈 값."""
-    if not _live_wanted(route):
+LIVE_WINDOW_S = 300   # 출발 시각이 지금과 이 안일 때만 지하철 실시간을 붙인다(하루 한도를 아낀다)
+
+
+def _live(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRoute], at: datetime) -> dict:
+    """서울·경기 버스와 지하철에 실시간 도착을 붙인다. 못 받으면 빈 값(지하철은 시간표로 안내한다)."""
+    if _live_wanted(route):
+        a = arrival_at(route.stops[board_i].id, route.id)
+    elif config.SUBWAY_LIVE and route.kind == "subway" and abs((at - datetime.now(KST)).total_seconds()) <= LIVE_WINDOW_S:
+        a = subway_arrival(route, board_i, alight_i, routes)
+    else:
         return {}
-    a = arrival_at(route.stops[board_i].id, route.id)
     return {} if a is None else dict(live=True, live_sec1=a.sec1, live_sec2=a.sec2, live_note=a.note)
 
 
@@ -435,8 +443,8 @@ def _bus_leg(
 ) -> BusLeg:
     stops = route.stops
     return BusLeg(
-        board_stop_id=stops[board_i].id, route_id=route.id,
-        **_schedule(route, board_i, at, reach_min, after_reach), **({} if after_reach else _live(route, board_i)),
+        board_stop_id=stops[board_i].id, route_id=route.id, alight_stop_id=stops[alight_i].id,
+        **_schedule(route, board_i, at, reach_min, after_reach), **({} if after_reach else _live(route, board_i, alight_i, routes, at)),
         route_name=route.name, mode="subway" if route.kind == "subway" else "bus", board=stops[board_i].name, alight=stops[alight_i].name,
         direction=stops[board_i].direction, alight_note=note,
         stops=alight_i - board_i, minutes=ride_min, fare=route.fare,

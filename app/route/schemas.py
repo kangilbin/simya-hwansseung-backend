@@ -42,6 +42,7 @@ class BusLeg(BaseModel):
     alt_routes: list[str] = []             # 같은 승차·하차 정류장을 지나는 다른 운행 중 버스 번호
     board_stop_id: str = ""               # 승차 정류소·노선 ID(앱이 실시간 도착을 다시 받을 때 쓴다)
     route_id: str = ""
+    alight_stop_id: str = ""             # 지하철 실시간 도착을 다시 받을 때 필요(하차역까지 가는 열차만 고른다)
     # 도착 예정·시간표(승차 정류소 기준). 지하철은 열차 시간표로, 버스는 평균 배차 간격으로 안내한다.
     schedule_kind: Literal["timetable", "interval"] = "interval"
     day_type: Literal["weekday", "weekend"] = "weekday"   # 어느 요일 시간표로 계산했나(주말·공휴일이면 weekend)
