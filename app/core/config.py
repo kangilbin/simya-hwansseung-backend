@@ -13,7 +13,10 @@ def _load_dotenv() -> None:
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
-            os.environ.setdefault(k.strip(), v.strip())
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":  # KEY="값" 처럼 따옴표로 감싼 값(도커 컴포즈와 같은 해석)
+                v = v[1:-1]
+            os.environ.setdefault(k.strip(), v)
 
 
 _load_dotenv()
@@ -45,5 +48,5 @@ GEOCODE_USAGE_FILE = _ROOT / "data" / "geocode_usage.json"
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 NIGHT_ROUTES_JSON = _ROOT / "data" / "night_routes.json"
 
-# 기본은 SQLite 파일(설치·서버 불필요). PostgreSQL 로 옮길 땐 postgresql+psycopg://사용자:비번@호스트:포트/DB
+# MariaDB: mysql+aiomysql://사용자:비번@호스트:3306/DB이름 (.env 에만 적는다). 비우면 SQLite 파일을 쓴다.
 DATABASE_URL = os.environ.get("DATABASE_URL") or f"sqlite+aiosqlite:///{_ROOT / 'data' / 'simya.db'}"

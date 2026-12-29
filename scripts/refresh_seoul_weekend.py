@@ -10,13 +10,13 @@
 """
 import argparse
 import json
-import sqlite3
 import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
+from sqlalchemy import Connection, text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -25,9 +25,8 @@ from app.bus.models import service_window  # noqa: E402
 from app.core import config  # noqa: E402
 from app.route.search_night_route import service_day  # noqa: E402
 from incremental import load_state, save_state  # noqa: E402
-from refresh_data import DATA, ERROR_STREAK_LIMIT, backup_db, reload_server  # noqa: E402
+from refresh_data import DATA, ERROR_STREAK_LIMIT, reload_server, run_db, write_backup  # noqa: E402
 
-DB = DATA / "simya.db"
 STATE = DATA / "seoul_weekend_state.json"
 DAY_NAME = {"weekday": "평일", "sat": "토요일", "sun": "일요일", "hol": "공휴일"}
 FRESH_DAYS = 6
@@ -41,14 +40,14 @@ def differs(a: int | None, b: int | None) -> bool:
     return min(gap, 1440 - gap) > NOISE_MIN
 
 
-def seoul_route_ids(con: sqlite3.Connection) -> list[tuple[str, str]]:
-    return con.execute("select id, name from bus_routes where id not like 'G%' and id not like 'S%' order by id").fetchall()
+def seoul_route_ids(con: Connection) -> list[tuple[str, str]]:
+    return [tuple(r) for r in con.execute(text("select id, name from bus_routes where id not like 'G%' and id not like 'S%' order by id"))]
 
 
-def match_times(con: sqlite3.Connection, route_id: str, times: dict[int, tuple[int, int, str]]) -> list[tuple]:
+def match_times(con: Connection, route_id: str, times: dict[int, tuple[int, int, str]]) -> list[tuple]:
     """DB 정류장과 API 시각을 순번으로 맞춘다. [(seq, 평일첫차, 평일막차, 그날첫차, 그날막차)]. 정류소명이 다르면 뺀다."""
-    rows = con.execute("select rs.seq, s.name, rs.first_min, rs.last_min from bus_route_stops rs "
-                       "join bus_stops s on s.id = rs.stop_id where rs.route_id = ?", (route_id,)).fetchall()
+    rows = con.execute(text("select rs.seq, s.name, rs.first_min, rs.last_min from bus_route_stops rs "
+                       "join bus_stops s on s.id = rs.stop_id where rs.route_id = :r"), {"r": route_id}).all()
     out = []
     for seq, name, first, last in rows:
         t = times.get(seq)
@@ -57,23 +56,23 @@ def match_times(con: sqlite3.Connection, route_id: str, times: dict[int, tuple[i
     return out
 
 
-def save_day(con: sqlite3.Connection, route_id: str, day: str, matched: list[tuple]) -> None:
+def save_day(con: Connection, route_id: str, day: str, matched: list[tuple]) -> None:
     """day 칸만 바꿔 넣고, 노선 운행창을 평일+요일 값 전체로 다시 계산한다."""
     for seq, _, _, first, last in matched:
-        raw = con.execute("select day_windows from bus_route_stops where route_id=? and seq=?", (route_id, seq)).fetchone()[0]
+        raw = con.execute(text("select day_windows from bus_route_stops where route_id=:r and seq=:s"), {"r": route_id, "s": seq}).scalar_one()
         windows = json.loads(raw) if raw else {}
         windows[day] = [first, last]
-        con.execute("update bus_route_stops set day_windows=? where route_id=? and seq=?", (json.dumps(windows), route_id, seq))
+        con.execute(text("update bus_route_stops set day_windows=:w where route_id=:r and seq=:s"), {"w": json.dumps(windows), "r": route_id, "s": seq})
     times = []
-    for first, last, raw in con.execute("select first_min, last_min, day_windows from bus_route_stops where route_id=?", (route_id,)):
+    for first, last, raw in con.execute(text("select first_min, last_min, day_windows from bus_route_stops where route_id=:r"), {"r": route_id}):
         if first is not None and last is not None:
             times.append((first, last))
         times += [tuple(w) for w in json.loads(raw or "{}").values()]
     if win := service_window(times):
-        con.execute("update bus_routes set service_start_min=?, service_end_min=? where id=?", (*win, route_id))
+        con.execute(text("update bus_routes set service_start_min=:a, service_end_min=:b where id=:r"), {"a": win[0], "b": win[1], "r": route_id})
 
 
-def check(c: httpx.Client, con: sqlite3.Connection, day: str, sample: int) -> int:
+def check(c: httpx.Client, con: Connection, day: str, sample: int) -> int:
     routes = seoul_route_ids(con)
     picked = routes[:: max(1, len(routes) // sample)][:sample]
     total = diff = last_diff = 0
@@ -95,7 +94,7 @@ def check(c: httpx.Client, con: sqlite3.Connection, day: str, sample: int) -> in
     return 0
 
 
-def apply(c: httpx.Client, con: sqlite3.Connection, day: str, now: datetime, full: bool) -> int:
+def apply(c: httpx.Client, con: Connection, day: str, now: datetime, full: bool) -> int:
     state = load_state(STATE)
     done = state.setdefault(day, {})
     cutoff = (now - timedelta(days=FRESH_DAYS)).isoformat()
@@ -103,7 +102,7 @@ def apply(c: httpx.Client, con: sqlite3.Connection, day: str, now: datetime, ful
     print(f"{DAY_NAME[day]} 값을 받을 노선 {len(todo)}개(호출 {len(todo)}회)")
     if not todo:
         return 0
-    bk = backup_db()
+    bk = write_backup(con)
     print(f"DB 백업: {bk.name if bk else '없음'}")
     errs = saved = 0
     finished = True
@@ -150,15 +149,12 @@ def main() -> int:
     if a.apply and day == "weekday":
         print("오늘은 평일이라 저장하지 않습니다. 토요일·일요일·공휴일에 실행하세요.")
         return 1
-    con = sqlite3.connect(DB)
     try:
         with httpx.Client() as c:
-            code = apply(c, con, day, now, a.full) if a.apply else check(c, con, day, max(1, a.sample))
+            code = run_db(lambda con: apply(c, con, day, now, a.full) if a.apply else check(c, con, day, max(1, a.sample)))
     except (seoul_api.SeoulApiError, httpx.HTTPError) as e:
         print(f"호출 실패: {type(e).__name__}")
         return 2
-    finally:
-        con.close()
     if a.apply and a.server:
         reload_server(a.server)
     return code

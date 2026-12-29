@@ -92,17 +92,19 @@ async def main(a: argparse.Namespace) -> None:
             .group_by(m.RouteStopRow.stop_id)
         )).all())
         stops = (await s.execute(select(m.StopRow.id, m.StopRow.name, m.StopRow.lat, m.StopRow.lng))).all()
-        results, tally = [], {True: 0, False: 0, None: 0}
+        groups: dict[tuple[bool | None, str], list[str]] = {}   # 같은 값끼리 모아 한 번에 저장한다
+        tally = {True: 0, False: 0, None: 0}
         for sid, name, lat, lng in stops:
             flag, note = classify(name, lat, lng, counts.get(sid, 0), stations, a.radius, a.min_routes)
             tally[flag] += 1
-            results.append({"id": sid, "auto_hub": flag, "auto_note": note})
+            groups.setdefault((flag, note), []).append(sid)
         print(f"정류장 {len(stops)}곳 → 거점 {tally[True]} / 제외 {tally[False]} / 미분류 {tally[None]}")
         if a.dry_run:
             print("--dry-run: DB 에 저장하지 않았습니다")
             return
-        for r in results:
-            await s.execute(update(m.StopRow).where(m.StopRow.id == r["id"]).values(auto_hub=r["auto_hub"], auto_note=r["auto_note"]))
+        for (flag, note), ids in groups.items():
+            for i in range(0, len(ids), 1000):
+                await s.execute(update(m.StopRow).where(m.StopRow.id.in_(ids[i:i + 1000])).values(auto_hub=flag, auto_note=note))
         await s.commit()
         print("DB 에 저장했습니다 (직접 지정한 is_major_hub 는 그대로)")
     await db.engine.dispose()

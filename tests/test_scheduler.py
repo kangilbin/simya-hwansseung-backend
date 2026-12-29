@@ -18,7 +18,12 @@ def test_1일부터_첫_평일에_실행한다():
 def test_실패한_작업만_다시_하고_성공한_작업은_그_달에_건너뛴다(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduler, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(scheduler, "LOG", tmp_path / "log.txt")
+    monkeypatch.setattr(scheduler, "STATIONS", tmp_path / "stations.csv")
     calls = []
+
+    scheduler.run_due(datetime(2027, 1, 8, 11), runner=lambda s, a: calls.append(s) or 0)
+    assert calls == []                                       # 역 파일이 없으면 거점이 망가지므로 돌리지 않는다
+    scheduler.STATIONS.touch()
 
     def runner(script, args):
         calls.append(script)

@@ -6,24 +6,66 @@
 ## 실행
 ```bash
 uv venv .venv --python 3.13 && uv pip install -p .venv/bin/python -r requirements.txt
-cp .env.example .env        # TAGO_SERVICE_KEY 입력 (커밋 금지)
+cp .env.example .env        # TAGO_SERVICE_KEY, DATABASE_URL 입력 (커밋 금지)
 .venv/bin/python scripts/sync_seoul_night_routes.py   # data/night_routes.json 생성 (없으면 샘플로 동작)
 .venv/bin/uvicorn app.main:app --reload --host 0.0.0.0   # :8000
 .venv/bin/pytest
 ```
 서울시 `노선정보조회 서비스` 활용신청이 필요합니다(data.go.kr, 무료).
 
-## DB (SQLite 파일, 설치·서버 불필요)
-노선·정류장·순번은 `data/simya.db`(SQLite)가 원본이고, 서버가 시작할 때 메모리에 올려 검색합니다(검색 시 DB·외부 API 호출 없음, 약 5ms).
+## DB (MariaDB)
+노선·정류장·순번은 MariaDB 가 원본이고, 서버가 시작할 때 메모리에 올려 검색합니다(노선 검색 시 DB 조회 없음).
+
+1. 스키마 만들기(한 번). 테이블은 서버나 스크립트가 처음 연결할 때 자동으로 만듭니다.
+   ```sql
+   CREATE DATABASE NIGHT_HOP CHARACTER SET utf8mb4;
+   GRANT ALL PRIVILEGES ON `NIGHT\_HOP`.* TO '사용자'@'%';
+   ```
+2. `.env` 의 `DATABASE_URL` 에 접속 주소를 적습니다. 값은 `.env` 에만 둡니다.
+3. 기존 SQLite 데이터 옮기기
+   ```bash
+   .venv/bin/python scripts/copy_db.py ~/Downloads/data/simya.db
+   ```
+   대상에 이미 데이터가 있으면 멈춥니다. `--replace` 를 붙이면 바꿔 넣되 사람이 지정한 거점은 남깁니다.
+
+- 갱신 스크립트는 반영 전에 DB 를 `data/backups/simya-….db`(SQLite 파일)로 떠 둡니다. 되돌리기: `scripts/copy_db.py data/backups/파일 --replace` 후 서버 재시작
+- `DATABASE_URL` 이 없으면 `data/simya.db`(SQLite)를 씁니다. 테스트는 항상 메모리 SQLite 입니다.
+- `GET /health/db`, `GET /v1/stops/nearby?lat=&lng=&radius_m=`
+
+## 도커 배포
+서버에 떠 있는 `mariadb` 컨테이너를 그대로 쓰고, 컴포즈에는 API 와 월간 갱신(scheduler)만 있습니다. API 컨테이너를 같은 도커 네트워크에 붙여 컨테이너 이름으로 접속합니다.
+
+이미지는 Jenkins 가 이 저장소를 받아 `night-hop:latest` 로 만들고, 실행은 서버에서 직접 합니다. 서버의 실행 폴더에는 `docker-compose.yml`, `.env`, `data/` 만 있으면 됩니다.
+
+서버 `.env` 에 적을 것
+- `DATABASE_URL="mysql+aiomysql://사용자:비밀번호@mariadb:3306/NIGHT_HOP"` (끝의 DB 이름까지)
+- `DB_NETWORK=` 아래 명령에 나온 네트워크 이름
+  ```bash
+  docker inspect mariadb -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+  ```
+  `bridge` 만 나오면 이름으로 접속할 수 없는 기본 네트워크입니다. `docker network create db-net && docker network connect db-net mariadb` 로 하나 만들어 붙이고 `db-net` 을 적습니다(컨테이너 재시작 없음).
+- `ADMIN_TOKEN=` `openssl rand -hex 24` 로 만든 값. 갱신한 데이터를 API 에 바로 반영할 때 씁니다.
+
 ```bash
-cp .env.example .env                                            # TAGO_SERVICE_KEY 입력 (DATABASE_URL 은 비워 두면 SQLite)
-.venv/bin/python scripts/sync_seoul_night_routes.py             # 서울시 API → DB 적재 (노선·정류장·첫차막차·배차간격)
-.venv/bin/python scripts/sync_seoul_night_routes.py --from-json # 이미 받은 data/night_routes.json 을 DB 로 (API 호출 없음)
-.venv/bin/python scripts/tag_hubs.py --subway-csv 역사.csv       # 택시 거점 자동 태깅 (--dry-run 으로 시험)
+mkdir -p data                     # 이전 data/ 폴더를 통째로 복사. subway_stations.csv 가 없으면 월간 갱신이 돌지 않는다
+docker compose run --rm api python scripts/copy_db.py data/simya.db   # DB 가 비어 있을 때만. 옮길 파일을 data/ 에 둔다
+docker compose up -d
+curl http://127.0.0.1:8000/health/db
 ```
-- `GET /health/db`, `GET /v1/stops/nearby?lat=&lng=&radius_m=` (위경도 범위 → 거리 계산, 확장 불필요)
-- DB 파일은 git 에 올리지 않습니다. 공공데이터라 스크립트로 언제든 다시 만들 수 있습니다.
-- **PostgreSQL 로 옮길 때**(정류장이 수만 개 이상, 사용자 데이터 저장, 서버 여러 대): PostgreSQL 을 준비하고 `.env` 에 `DATABASE_URL=postgresql+psycopg://사용자:비번@호스트:포트/DB` 를 설정한다. 코드 변경은 필요 없고, 반경 검색이 무거워지면 PostGIS 로 교체한다. 기본은 SQLite 파일이라 지금은 필요 없다.
+- 새 버전 배포: Jenkins 빌드가 끝나면 `docker compose up -d`. 이미지가 바뀐 컨테이너만 다시 만듭니다.
+- 되돌리기: `docker tag night-hop:빌드번호 night-hop:latest` 후 `docker compose up -d`
+- Jenkins 없이 만들 때: 저장소에서 `docker build -t night-hop:latest .`
+- API 는 기본으로 서버 안(127.0.0.1)에서만 열립니다(`API_HOST`, `API_PORT` 로 변경). 서버에서 `tailscale serve --bg 8000` 을 실행하면 같은 tailnet 의 기기에서 HTTPS 주소로 접속할 수 있습니다.
+- 월간 갱신도 함께 켜집니다. 매달 1일(휴일이면 다음 평일) 11시에 돌고, 이번 달 갱신이 안 돼 있으면 평일 05시 이후에는 켜자마자 시작합니다. 기록: `docker compose logs scheduler`. API 만 켜려면 `docker compose up -d api`
+
+### 나중에 다른 data/ 로 통째로 바꾸기
+새 `data/` 파일들을 서버의 `data/` 에 덮어쓴 뒤 실행합니다. DB 의 노선·정류장이 새 `simya.db` 내용으로 바뀌고(합쳐지지 않음), 사람이 지정한 거점은 남습니다.
+```bash
+docker compose stop scheduler     # 갱신과 겹치지 않게
+docker compose run --rm api python scripts/copy_db.py data/simya.db --replace
+docker compose restart api
+docker compose start scheduler
+```
 
 ### 택시 거점 판별 (우선순위)
 1. `is_major_hub` / `hub_note` — **사람이 직접 지정**(최우선, 어떤 스크립트도 덮어쓰지 않음)

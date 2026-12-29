@@ -24,7 +24,10 @@ def _get(client: httpx.Client, op: str, base: str = BASE, **params) -> list[dict
     r = client.get(f"{base}/{op}?serviceKey={SERVICE_KEY}&{q}", timeout=20)
     if r.status_code != 200:
         raise SeoulApiError(f"{op}: HTTP {r.status_code} {r.text[:120]}")
-    data = r.json()
+    try:
+        data = r.json()
+    except ValueError:  # 한도 초과·키 오류는 HTTP 200 에 XML 로 오기도 한다
+        raise SeoulApiError(f"{op}: JSON 이 아닌 응답 {r.text[:120]}") from None
     code = (data.get("msgHeader") or {}).get("headerCd")
     if code not in (None, "0"):
         raise SeoulApiError(f"{op}: {(data.get('msgHeader') or {}).get('headerMsg')}")

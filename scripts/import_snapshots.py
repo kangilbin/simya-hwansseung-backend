@@ -1,4 +1,4 @@
-"""받아 둔 스냅샷(data/night_routes.json, data/regular_routes.json)을 DB(data/simya.db)로 옮긴다. API 호출 없음.
+"""받아 둔 스냅샷(data/night_routes.json, data/regular_routes.json)을 DB 로 옮긴다. API 호출 없음.
 사람이 지정한 거점(is_major_hub)과 자동 태깅 값은 보존된다.
 사용: .venv/bin/python scripts/import_snapshots.py [--only night|regular]
 """

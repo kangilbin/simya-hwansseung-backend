@@ -126,8 +126,7 @@ async def load_routes(session: AsyncSession) -> list[BusRoute]:
 
 
 async def nearby_stops(session: AsyncSession, lat: float, lng: float, radius_m: int, limit: int = 20) -> list[dict]:
-    """반경 내 정류장. 위경도 범위로 먼저 거른 뒤 거리를 계산한다(SQLite/PostgreSQL 공통, 확장 불필요).
-    정류장이 수만 개를 넘어 공간 질의가 무거워지면 PostGIS 로 교체한다."""
+    """반경 내 정류장. 위경도 범위로 먼저 거른 뒤 거리를 계산한다(SQLite/MariaDB 공통, 확장 불필요)."""
     dlat = radius_m / 111_000
     dlng = radius_m / (111_000 * max(cos(radians(lat)), 0.01))
     rows = (await session.execute(

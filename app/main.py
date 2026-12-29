@@ -18,7 +18,7 @@ async def lifespan(app: FastAPI):
     async with httpx.AsyncClient() as client:
         app.state.http = client
         if db.engine is not None:
-            await db.init_schema()  # 테이블 생성 + 빠진 컬럼 보정(SQLite). 운영 PostgreSQL 은 Alembic
+            await db.init_schema()  # 테이블 생성 + 빠진 컬럼 보정
             async for s in db.get_session():  # 노선·정류장을 메모리에 올려 검색은 DB 조회 없이 처리
                 routes = await load_routes(s)
                 if routes:

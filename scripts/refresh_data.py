@@ -13,7 +13,7 @@
 하는 일
   1. 노선 목록을 받아 무엇을 다시 받을지 정하고, 그 노선의 정류장·정류소별 첫차/막차를 서울시 API 에서 받는다
   2. 이상 데이터 검사: 노선 목록이 DB 보다 크게(10% 넘게) 줄었으면 API 장애로 보고 DB 를 건드리지 않는다
-  3. DB 백업(data/backups, 최근 5개 보관) → 반영(없어진 노선·정류장은 삭제, 사람이 지정한 거점값 유지) → 거점 자동 태깅
+  3. DB 백업(data/backups 에 SQLite 파일로, 최근 5개 보관. 되돌리기는 copy_db.py) → 반영(없어진 노선·정류장은 삭제, 사람이 지정한 거점값 유지) → 거점 자동 태깅
   4. 변경 요약(추가/삭제 노선, 정류장 수 변화)을 출력하고 data/data_version.json 에 기록
   5. --server 를 주면 돌고 있는 서버가 서버 재시작 없이 새 데이터를 읽는다
 호출 수(평소): 45 + 받을 노선 수 × 3. 서울시 개발계정은 기능당 하루 1,000회.
@@ -21,8 +21,6 @@
 import argparse
 import asyncio
 import json
-import shutil
-import sqlite3
 import subprocess
 import sys
 import time
@@ -30,11 +28,13 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from sqlalchemy import Connection, create_engine, text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app.bus import seoul_api  # noqa: E402
 from app.core import config  # noqa: E402
+from copy_db import copy_tables, row_counts  # noqa: E402
 from incremental import load_state, make_plan, save_state, signature  # noqa: E402
 from sync_seoul_night_routes import to_snapshot_route  # noqa: E402
 from sync_seoul_regular_routes import FARE_BY_TYPE, SEOUL_TYPES, load_index  # noqa: E402
@@ -103,23 +103,32 @@ def fetch_routes(c: httpx.Client, todo: list[tuple[dict, str]]) -> tuple[dict[st
     return routes, True
 
 
+def run_db(fn):
+    """fn(동기 Connection) 을 앱과 같은 DB 에서 실행한다. asyncio.run 마다 이벤트 루프가 달라 연결을 남기지 않는다."""
+    from app.db import session as db
+
+    async def go():
+        await db.init_schema()
+        try:
+            async with db.engine.connect() as con:
+                return await con.run_sync(fn)
+        finally:
+            await db.engine.dispose()
+    return asyncio.run(go())
+
+
 def db_snapshot(scope: str = "seoul") -> dict:
     """현재 DB 의 {노선id: (이름, 정류장 수)} 와 정류장 수. scope: seoul(서울 버스) / G(경기 버스) / S(지하철).
     서울 버스는 id 가 숫자이고 경기는 'G', 지하철은 'S' 로 시작한다."""
-    path = DATA / "simya.db"
-    if not path.exists():
-        return {"routes": {}, "stops": 0}
     where = {"seoul": "r.id not like 'G%' and r.id not like 'S%'", "G": "r.id like 'G%'", "S": "r.id like 'S%'"}[scope]
-    con = sqlite3.connect(path)
-    try:
-        routes = {rid: (nm, cnt) for rid, nm, cnt in con.execute(
-            f"select r.id, r.name, count(rs.seq) from bus_routes r left join bus_route_stops rs on rs.route_id=r.id where {where} group by r.id")}
-        stops = con.execute(
-            f"select count(distinct rs.stop_id) from bus_route_stops rs join bus_routes r on r.id=rs.route_id where {where}").fetchone()[0]
-    except sqlite3.OperationalError:  # 테이블 없음(처음 실행)
-        routes, stops = {}, 0
-    con.close()
-    return {"routes": routes, "stops": stops}
+
+    def read(con: Connection) -> dict:
+        routes = {rid: (nm, cnt) for rid, nm, cnt in con.execute(text(
+            f"select r.id, r.name, count(rs.seq) from bus_routes r left join bus_route_stops rs on rs.route_id=r.id where {where} group by r.id, r.name"))}
+        stops = con.execute(text(
+            f"select count(distinct rs.stop_id) from bus_route_stops rs join bus_routes r on r.id=rs.route_id where {where}")).scalar_one()
+        return {"routes": routes, "stops": stops}
+    return run_db(read)
 
 
 def summarize(old: dict, new: dict[str, dict]) -> tuple[list[str], list[str]]:
@@ -147,18 +156,29 @@ def summarize(old: dict, new: dict[str, dict]) -> tuple[list[str], list[str]]:
     return lines, warns
 
 
-def backup_db() -> Path | None:
-    src = DATA / "simya.db"
-    if not src.exists():
+def write_backup(con: Connection) -> Path | None:
+    """지금 DB 를 SQLite 파일 하나로 떠 둔다(DB 종류와 상관없이 같은 형식). 되돌리기: copy_db.py 파일 --replace"""
+    from app.db.session import Base
+
+    if not any(row_counts(con).values()):
         return None
-    BACKUPS.mkdir(exist_ok=True)
+    BACKUPS.mkdir(parents=True, exist_ok=True)
     dst = BACKUPS / f"simya-{datetime.now():%Y%m%d-%H%M%S}.db"
-    s, d = sqlite3.connect(src), sqlite3.connect(dst)
-    s.backup(d)  # 서버가 쓰는 중에도 일관된 사본
-    s.close(), d.close()
+    part = dst.with_suffix(".part")   # 뜨다가 멈춘 파일이 정상 백업으로 보이지 않게 한다
+    part.unlink(missing_ok=True)
+    engine = create_engine(f"sqlite:///{part}")
+    with engine.begin() as out:
+        Base.metadata.create_all(out)
+        copy_tables(con, out)
+    engine.dispose()
+    part.rename(dst)
     for old in sorted(BACKUPS.glob("simya-*.db"))[:-KEEP_BACKUPS]:
         old.unlink()
     return dst
+
+
+def backup_db() -> Path | None:
+    return run_db(write_backup)
 
 
 async def apply_to_db(routes: dict[str, dict], keep_by_kind: dict[str, set[str]]) -> dict:

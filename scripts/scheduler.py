@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
 STATE = DATA / "scheduler_state.json"
 LOG = DATA / "scheduler.log"
+STATIONS = DATA / "subway_stations.csv"   # 없으면 지하철은 못 만들고, 버스는 거점 태깅에서 역세권이 빠진다
 CHECK_AT = "11:00"
 TIMEOUT_S = 3 * 60 * 60
 JOBS = [  # (이름, 스크립트, 인자). 서울은 전체를 받는다(기본 실행은 오래된 노선을 60개씩만 바꾼다)
@@ -65,6 +66,9 @@ def run_due(now: datetime, server: str | None = None, runner=run_script) -> None
     if not is_due(now):
         return
     state = load_state()
+    if pending(now, state) and not STATIONS.exists():
+        log("data/subway_stations.csv 가 없어 갱신하지 않습니다. 파일을 넣으면 다음 확인 때 합니다.")
+        return
     for name, script, args in pending(now, state):
         log(f"{name} 갱신 시작")
         try:

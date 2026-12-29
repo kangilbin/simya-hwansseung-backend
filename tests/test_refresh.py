@@ -89,3 +89,21 @@ def test_상태가_없어도_DB에_있는_노선은_다시_받지_않는다():
     from incremental import make_plan
     plan = make_plan({"a": "x", "b": "y"}, {}, {"a"}, datetime(2026, 12, 21))
     assert plan == [("b", "new")]
+
+
+def test_한도_초과로_XML이_와도_받은_노선은_남긴다(monkeypatch):
+    import httpx
+    import refresh_data
+    monkeypatch.setattr(refresh_data.time, "sleep", lambda s: None)
+    calls = []
+
+    def reply(request):
+        calls.append(request)
+        if len(calls) > 3:
+            return httpx.Response(200, text="<OpenAPI_ServiceResponse>LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR</OpenAPI_ServiceResponse>")
+        return httpx.Response(200, json={"msgHeader": {"headerCd": "0"}, "msgBody": {"itemList": []}})
+
+    todo = [({"busRouteId": str(i), "busRouteNm": str(i), "routeType": "3"}, "regular") for i in range(9)]
+    with httpx.Client(transport=httpx.MockTransport(reply)) as c:
+        routes, finished = refresh_data.fetch_routes(c, todo)
+    assert list(routes) == ["0"] and not finished and len(calls) == 6   # 연속 3번 실패하면 멈춘다

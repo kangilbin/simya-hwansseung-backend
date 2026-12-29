@@ -1,7 +1,7 @@
-"""PostgreSQL 연결. DATABASE_URL 이 없으면 DB 없이도 서버가 뜬다(조회 API는 DB 불필요)."""
+"""DB 연결. 운영은 MariaDB(DATABASE_URL), 테스트와 미설정 시에는 SQLite."""
 from collections.abc import AsyncIterator
 
-from sqlalchemy import event, text
+from sqlalchemy import event, inspect, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -9,7 +9,10 @@ from app.core.config import DATABASE_URL
 
 
 class Base(DeclarativeBase):
-    """모든 모델의 부모. 테이블은 기능이 정해질 때 추가한다."""
+    """모든 모델의 부모."""
+
+    # DB 기본 문자셋이 무엇이든 한글이 깨지지 않게 하고, 문자열 비교를 SQLite 와 같게(대소문자·끝 공백 구분) 맞춘다
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_nopad_bin"}
 
 
 def _make_engine() -> AsyncEngine | None:
@@ -26,7 +29,7 @@ def _make_engine() -> AsyncEngine | None:
             cur.close()
 
         return eng
-    return create_async_engine(DATABASE_URL, pool_size=5, max_overflow=5, pool_pre_ping=True)
+    return create_async_engine(DATABASE_URL, pool_size=5, max_overflow=5, pool_pre_ping=True, pool_recycle=3600)
 
 
 engine: AsyncEngine | None = _make_engine()
@@ -41,17 +44,16 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 
 
 async def init_schema() -> None:
-    """테이블을 만들고, 기존 SQLite DB 에 없는 컬럼(NULL 허용)은 추가한다. 스키마가 바뀌어도 DB 를 지우고 다시 받지 않아도 된다."""
+    """테이블을 만들고, 기존 DB 에 없는 컬럼(NULL 허용)은 추가한다. 스키마가 바뀌어도 DB 를 지우고 다시 받지 않아도 된다."""
     if engine is None:
         return
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        if engine.dialect.name != "sqlite":
-            return  # PostgreSQL 은 마이그레이션 도구(Alembic)로 관리한다
 
         def add_missing(sync_conn):
+            inspector = inspect(sync_conn)
             for table in Base.metadata.sorted_tables:
-                have = {r[1] for r in sync_conn.exec_driver_sql(f"PRAGMA table_info({table.name})")}
+                have = {c["name"] for c in inspector.get_columns(table.name)}
                 for col in table.columns:
                     if col.name in have:
                         continue

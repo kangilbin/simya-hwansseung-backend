@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Double, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .session import Base
@@ -12,7 +12,7 @@ class RouteRow(Base):
     name: Mapped[str] = mapped_column(String(40))
     fare: Mapped[int] = mapped_column(Integer)
     interval_min: Mapped[int] = mapped_column(Integer, default=30)
-    avg_stop_minutes: Mapped[float | None] = mapped_column(Float, nullable=True)  # 정류장(역) 사이 평균 분. 없으면 기본값
+    avg_stop_minutes: Mapped[float | None] = mapped_column(Double, nullable=True)  # 정류장(역) 사이 평균 분. 없으면 기본값
     service_start_min: Mapped[int] = mapped_column(Integer)
     service_end_min: Mapped[int] = mapped_column(Integer)
     kind: Mapped[str] = mapped_column(String(10), default="night")  # night(심야) / regular(일반)
@@ -25,8 +25,8 @@ class StopRow(Base):
     __tablename__ = "bus_stops"
     id: Mapped[str] = mapped_column(String(20), primary_key=True)
     name: Mapped[str] = mapped_column(String(120), index=True)
-    lat: Mapped[float]
-    lng: Mapped[float]
+    lat: Mapped[float] = mapped_column(Double)  # MariaDB 의 FLOAT 은 7자리라 좌표가 어긋난다
+    lng: Mapped[float] = mapped_column(Double)
     # 사람이 직접 지정(최우선). NULL=지정 안 함. 어떤 스크립트도 이 값을 덮어쓰지 않는다.
     is_major_hub: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     hub_note: Mapped[str] = mapped_column(String(80), default="")

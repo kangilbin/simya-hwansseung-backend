@@ -1,0 +1,41 @@
+# MariaDB 는 서버에 이미 있는 것을 쓴다(여기서 띄우지 않는다).
+# mariadb 컨테이너가 있는 도커 네트워크(DB_NETWORK)에 같이 붙어서 DATABASE_URL 의 호스트를 컨테이너 이름(mariadb)으로 쓴다.
+x-app: &app
+  image: night-hop:latest   # Jenkins 파이프라인의 IMAGE_NAME 과 같아야 한다
+  pull_policy: never        # 서버에서 만든 이미지만 쓴다(없을 때 Docker Hub 의 같은 이름을 받지 않게)
+  networks: [default, db]
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  env_file: .env
+  environment:
+    DATABASE_URL: ${DATABASE_URL:?.env 에 DATABASE_URL 을 적으세요}
+    ADMIN_TOKEN: ${ADMIN_TOKEN:?.env 에 ADMIN_TOKEN 을 적으세요(갱신한 데이터를 API 에 반영할 때 씁니다. openssl rand -hex 24)}
+  volumes:
+    - ./data:/app/data
+  restart: unless-stopped
+  logging:
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  api:
+    <<: *app
+    ports:
+      - "${API_HOST:-127.0.0.1}:${API_PORT:-8000}:8000"
+    healthcheck:
+      # /health/db 는 DB 가 끊겨도 200 을 주므로 ok 값까지 본다
+      test: ["CMD", "python", "-c", "import json,urllib.request as u; assert json.load(u.urlopen('http://127.0.0.1:8000/health/db', timeout=4))['ok']"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+
+  # 월 1회 데이터 갱신(매달 1일, 휴일이면 다음 평일). 이번 달 갱신이 안 돼 있으면 평일 05시 이후에는 켜자마자 시작한다.
+  scheduler:
+    <<: *app
+    init: true
+    command: ["python", "scripts/scheduler.py", "--server", "http://api:8000"]
+    depends_on:
+      api: { condition: service_healthy }
+
+networks:
+  db:
+    external: true
+    name: ${DB_NETWORK:?.env 에 mariadb 컨테이너가 있는 도커 네트워크 이름을 적으세요}
