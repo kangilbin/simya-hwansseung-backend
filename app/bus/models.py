@@ -1,5 +1,11 @@
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cached_property
+from itertools import accumulate
+
+from app.core.geo import haversine_m
+
+MAX_M_PER_MIN = 1000  # 직선거리 기준 승차 속도 상한(시속 60km)
 
 
 @dataclass(frozen=True)
@@ -18,6 +24,20 @@ class Stop:
     last_min: int | None = None    # 이 정류소의 막차 시각(분). 자정을 넘기면 first 보다 작을 수 있다
     departs: tuple[int, ...] = ()  # 이 정류소 출발 시각들(분, 오름차순, 새벽은 +1440). 열차 시간표가 있는 지하철만(평일)
     departs_we: tuple[int, ...] = ()  # 주말·공휴일 출발 시각들(같은 형식)
+    day_windows: tuple[tuple[str, int, int], ...] = ()  # 요일별 (sat|sun|hol, 첫차, 막차). 경기 버스만
+
+    def day_window(self, day: str) -> tuple[int, int] | None:
+        """토·일·공휴일 전용 첫차·막차. 없으면 None(평일 값을 쓴다). 공휴일 값이 없으면 일요일 값을 쓴다."""
+        for key in (("hol", "sun") if day == "hol" else (day,)):
+            for name, first, last in self.day_windows:
+                if name == key:
+                    return first, last
+        return None
+
+
+def catchable(first: int, last: int, minute: int, wait: int) -> bool:
+    """minute 에 정류장에 닿아 탈 수 있는가. 첫차 전이어도 wait 분(소요 시간에 이미 더한 배차 대기) 안에 첫차가 오면 탄다."""
+    return in_window(first, last, minute % 1440) or (first - minute) % 1440 <= wait
 
 
 def in_window(first: int, last: int, minute: int) -> bool:
@@ -67,8 +87,26 @@ class BusRoute:
         이런 노선은 잘못된 시간에 추천하느니 추천에서 뺀다."""
         return (self.service_end_min - self.service_start_min) % (24 * 60) >= 60
 
+    @cached_property
+    def _along_m(self) -> tuple[float, ...]:
+        """첫 정류장부터 각 정류장까지 정류장 사이 직선거리의 누적(m)."""
+        legs = (haversine_m(a.lat, a.lng, b.lat, b.lng) for a, b in zip(self.stops, self.stops[1:]))
+        return tuple(accumulate(legs, initial=0.0))
+
+    def ride_minutes(self, i: int, j: int) -> int:
+        """i 정류장에서 j 정류장까지 승차 시간. 정류장 수 × 평균이 기본이고, 정류장 간격이 긴
+        고속도로 구간이 몇 분으로 나오지 않게 직선거리를 시속 60km 로 간 시간보다 짧게 잡지 않는다."""
+        by_distance = (self._along_m[j] - self._along_m[i]) / MAX_M_PER_MIN
+        return round(max((j - i) * self.avg_stop_minutes, by_distance))
+
+    @property
+    def is_airport(self) -> bool:
+        """공항버스(서울 routeType 1, 경기 '…공항버스'). 원본의 요금이 실제보다 훨씬 싸게 들어 있고
+        중간에 갈아타는 용도로 탈 수 없어 추천에서 뺀다. 공항철도는 해당하지 않는다."""
+        return self.route_type == "1" or "공항버스" in self.route_type
+
     def is_running(self, at: datetime) -> bool:
-        if not self.schedule_reliable:
+        if self.is_airport or not self.schedule_reliable:
             return False
         m = at.hour * 60 + at.minute
         s, e = self.service_start_min, self.service_end_min

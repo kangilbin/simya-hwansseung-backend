@@ -1,4 +1,6 @@
 """노선·정류장 저장소(DB). 검색 시에는 시작 시 메모리에 올린 데이터를 쓰고, DB 는 원본/편집/반경조회 용도."""
+
+import json
 from math import cos, radians
 
 from sqlalchemy import delete, select, update
@@ -14,8 +16,16 @@ async def import_routes(session: AsyncSession, raw: list[dict]) -> int:
     """스냅샷 형식(dict 리스트)을 DB 에 반영. 정류장의 is_major_hub/hub_note 덮어쓰기는 보존한다."""
     existing = {s.id: s for s in (await session.scalars(select(StopRow))).all()}
     for r in raw:
+        # 요일값(day_windows)을 따로 받아 둔 노선(서울)은 평일 갱신 때 지워지지 않게 이어받는다
+        kept = {(seq, sid): json.loads(v) for seq, sid, v in (await session.execute(
+            select(RouteStopRow.seq, RouteStopRow.stop_id, RouteStopRow.day_windows)
+            .where(RouteStopRow.route_id == r["id"], RouteStopRow.day_windows.is_not(None)))).all()}
+        r = {**r, "stops": [s if "day_windows" in s or (i, s["id"]) not in kept else {**s, "day_windows": kept[i, s["id"]]}
+                            for i, s in enumerate(r["stops"], start=1)]}
         # 정류소별 막차를 받았다면 노선의 운행창도 거기서 유도한다(노선 API 의 시각은 기점 출발 기준이라 하류 정류소에서 어긋난다)
         times = [(s["first_min"], s["last_min"]) for s in r["stops"] if s.get("first_min") is not None and s.get("last_min") is not None]
+        # 노선 운행창은 토·일·공휴일까지 덮어야 한다(그날 실제로 탈 수 있는지는 정류소별 시각으로 거른다)
+        times += [tuple(w) for s in r["stops"] for w in s.get("day_windows", {}).values()]
         win = service_window(times)
         await session.merge(RouteRow(
             id=r["id"], name=r["name"], fare=r["fare"],
@@ -41,6 +51,7 @@ async def import_routes(session: AsyncSession, raw: list[dict]) -> int:
                 first_min=s.get("first_min"), last_min=s.get("last_min"),
                 departs=",".join(map(str, s["departs"])) if s.get("departs") else None,
                 departs_we=",".join(map(str, s["departs_we"])) if s.get("departs_we") else None,
+                day_windows=json.dumps(s["day_windows"]) if s.get("day_windows") else None,
             ))
         await session.flush()
     await session.commit()
@@ -99,6 +110,7 @@ async def load_routes(session: AsyncSession) -> list[BusRoute]:
                 rs.first_min, rs.last_min,
                 tuple(int(x) for x in rs.departs.split(",")) if rs.departs else (),
                 tuple(int(x) for x in rs.departs_we.split(",")) if rs.departs_we else (),
+                tuple((k, *v) for k, v in json.loads(rs.day_windows).items()) if rs.day_windows else (),
             )
         )
     return [

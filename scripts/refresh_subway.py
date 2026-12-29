@@ -37,8 +37,12 @@ DATA = Path(__file__).resolve().parents[1] / "data"
 RAW = DATA / "subway_rows"
 OUT = DATA / "subway_routes.json"
 STATIONS = DATA / "subway_stations.csv"
+KRIC = DATA / "kric_rows.json"   # API 에 없는 경의중앙선·경강선(scripts/import_kric.py)
 LINES = ["1호선", "2호선", "3호선", "4호선", "5호선", "6호선", "7호선", "8호선", "9호선", "신분당선", "공항철도", "경의선",
-         "수인분당선", "경춘선", "신림선", "서해선", "의정부경전철"]
+         "수인분당선", "경춘선", "신림선", "서해선", "의정부경전철",
+         "인천선", "인천2호선", "우이신설경전철", "김포도시철도", "용인경전철"]
+# API 가 쓰는 이름 → 화면에 보일 이름(다르게 조회하면 결과가 0건이다)
+DISPLAY = {"인천선": "인천1호선", "우이신설경전철": "우이신설선", "김포도시철도": "김포골드라인", "용인경전철": "에버라인"}
 DIRECTIONS = ["상행", "하행", "내선", "외선"]
 # ⚠ 요금은 기본요금 대표값이며 거리 비례·노선별 추가요금은 반영하지 않았다(미검증)
 FARE = {"신분당선": 2550}
@@ -143,6 +147,7 @@ def build_routes(rows_by_key: dict[tuple[str, str], list[dict]]) -> tuple[dict[s
             patterns.setdefault(key, []).append([(r["stnCd"], r["stnNm"], day_min(r.get("trainDptreTm")), day_min(r.get("trainArvlTm"))) for r in seq])
     routes: dict[str, dict] = {}
     for (line, ud, codes, dest), trains in patterns.items():
+        label = DISPLAY.get(line, line)
         stops, keep_idx = [], []
         for i, code in enumerate(codes):
             name = trains[0][i][1]
@@ -166,8 +171,8 @@ def build_routes(rows_by_key: dict[tuple[str, str], list[dict]]) -> tuple[dict[s
         gaps = late or [b - a for a, b in zip(firsts, firsts[1:]) if b - a > 0]
         interval = int(min(60, max(3, statistics.median(gaps)))) if gaps else 10
         rid = "S" + hashlib.md5(repr((line, ud, codes)).encode()).hexdigest()[:10]
-        routes[rid] = {"id": rid, "name": f"{line} {dest}행", "fare": FARE.get(line, BASE_FARE), "interval_min": interval,
-                       "avg_stop_minutes": round(per_stop, 2), "kind": "subway", "route_type": line, "stops": stops}
+        routes[rid] = {"id": rid, "name": f"{label} {dest}행", "fare": FARE.get(line, BASE_FARE), "interval_min": interval,
+                       "avg_stop_minutes": round(per_stop, 2), "kind": "subway", "route_type": label, "stops": stops}
     stats["patterns"] = len(routes)
     return routes, stats
 
@@ -214,6 +219,12 @@ def main() -> int:
         weekend_rows = collect(c, WEEKEND)
         if weekend_rows is None:
             return 3
+    if KRIC.exists():
+        kric = json.loads(KRIC.read_text())
+        for target, day in ((rows_by_key, WEEKDAY), (weekend_rows, WEEKEND)):
+            target.update({(line, "KRIC"): rows for line, rows in kric.get(day, {}).items()})
+    else:
+        print("data/kric_rows.json 이 없어 경의중앙선·경강선이 빠집니다(scripts/import_kric.py 를 먼저 실행하세요).")
     print(f"\n호출 {stats['calls']}회: 캐시 재사용 {stats['reused']}곳 / 새로 받음 {stats['fetched']}곳")
     routes, st = build_routes(rows_by_key)
     if weekend_rows:   # 같은 노선(호선·방향·역 순서)의 주말 출발 시각을 역별로 붙인다. 평일에 없는 패턴은 무시한다
@@ -235,8 +246,7 @@ def main() -> int:
         print(f"주말 시간표를 붙인 정류장: {stops_hit}/{stops_total}")
     OUT.write_text(json.dumps(routes, ensure_ascii=False))
     print(f"\n열차 {st['trains']}대 → 노선 {st['patterns']}개, 역 {len(st['stations'])}곳 중 좌표 맞춤 {len(st['matched'])}곳")
-    old = db_snapshot()
-    sub_old = {k: v for k, v in old["routes"].items() if k.startswith("S")}
+    sub_old = db_snapshot("S")["routes"]
     lines, warns = summarize({"routes": sub_old, "stops": 0}, routes)
     print("\n[변경 요약(지하철)]\n" + "\n".join(lines[:1] + lines[2:]))
     if a.dry_run:

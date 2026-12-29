@@ -46,3 +46,13 @@ cp .env.example .env                                            # TAGO_SERVICE_K
 - 택시 요금은 직선거리×1.3 + 심야 할증 추정치(실측 보정 전)
 - 하차 지점은 이름 기반 규칙(역·교차로·환승센터 등)으로 택시 잡기 쉬운 곳만 추천
 - Nominatim은 초당 1회 제한 → 트래픽이 늘면 카카오 로컬/도로명주소 API로 교체
+
+## 데이터 자동 갱신
+
+```
+.venv/bin/python scripts/scheduler.py --server http://127.0.0.1:8000
+```
+
+API 서버와 별도 프로세스로 켜 두면 매달 1일(주말·공휴일이면 그 뒤 첫 평일)에 서울 버스·경기 버스·지하철을 갱신한다. `--status` 로 이번 달 남은 작업을 볼 수 있다. 기록은 `data/scheduler.log`.
+
+경의중앙선·경강선은 지하철 API 에 없어 KRIC 파일에서 받는다. 새 파일이 올라오면(반기) `.venv/bin/python scripts/import_kric.py` 후 `scripts/refresh_subway.py` 를 실행한다.

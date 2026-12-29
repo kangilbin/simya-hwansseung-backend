@@ -19,3 +19,11 @@ def test_파일에서_노선을_만든다():
     assert [s["is_turn"] for s in r["stops"]] == [False, True, False]
     # 회차 전은 상행 막차 + 순번×2.2분(자정 넘김), 회차 뒤는 하행 기준
     assert [s["last_min"] for s in r["stops"]] == [23 * 60 + 50, 23 * 60 + 52, 23 * 60]
+
+
+def test_토일공휴일_첫막차도_정류장별로_만든다():
+    route = ("routeId|routeName|routeTypeCd|turnSeq|upFirstTime|upLastTime|downFirstTime|downLastTime|"
+             "satUpFirstTime|satUpLastTime|weUpFirstTime|weUpLastTime^1|10|13|2|05:00|23:50|06:00|23:00|05:30|23:00||")
+    stops = build_routes(parse(route.encode()), parse(STATIONS.encode()))["G1"]["stops"]
+    assert stops[1]["day_windows"] == {"sat": [5 * 60 + 32, 23 * 60 + 2]}   # 순번×2.2분, 빈 요일은 넣지 않는다
+    assert stops[2]["day_windows"] == {}                                    # 값이 없는 방향은 평일 값을 쓴다

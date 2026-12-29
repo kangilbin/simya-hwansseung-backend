@@ -213,6 +213,8 @@ def main() -> int:
         print("TAGO_SERVICE_KEY 가 backend/.env 에 없습니다.")
         return 1
     now = datetime.now()
+    if now.weekday() >= 5:
+        print("주의: 주말에 받으면 평일 칸에 주말 시각이 들어갈 수 있습니다(주말 값은 refresh_seoul_weekend.py).")
     old = db_snapshot("seoul")
     state = load_state(STATE)
     with httpx.Client() as c:

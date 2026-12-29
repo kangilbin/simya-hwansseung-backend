@@ -7,7 +7,7 @@
 - API 호출은 1회(파일 다운로드 주소 받기, 개발계정 하루 100회). 파일(노선·노선별 정류장)은 그 주소에서 받는다.
 - 매번 전 노선을 받으므로 중간 정류장 신설·첫막차 변경도 바로 반영된다.
 - 정류소별 막차는 파일에도 없어 '노선의 상행/하행 첫차·막차 + 정류장 순번×2.2분'으로 추정한다(서울 버스처럼 실측값이 아님).
-- 지금은 평일 첫막차만 쓴다(파일의 토·일·공휴일 시각은 아직 반영하지 않는다).
+- 토(sat)·일(sun)·공휴일(we) 첫막차도 반영한다. 값이 비어 있는 방향은 평일 시각을 쓴다(we=공휴일은 필드 이름과 값으로 본 추정).
 - 노선·정류장 id 는 서울 것과 겹치지 않게 'G' 를 붙인다.
 """
 import argparse
@@ -65,6 +65,20 @@ def hm(s) -> int | None:
     return None
 
 
+DAY_PREFIX = {"sat": "sat", "sun": "sun", "hol": "we"}  # 요일 구분 → 파일 칸 이름 앞부분
+
+
+def day_times(route: dict, way: str) -> dict[str, tuple[int, int]]:
+    """way(up|down) 방향의 토·일·공휴일 (기점 첫차, 막차). 첫차·막차가 모두 있는 요일만."""
+    out = {}
+    for day, prefix in DAY_PREFIX.items():
+        name = prefix + way.capitalize()
+        first, last = hm(route.get(f"{name}FirstTime")), hm(route.get(f"{name}LastTime"))
+        if first is not None and last is not None:
+            out[day] = (first, last)
+    return out
+
+
 def build_routes(route_rows: list[dict], station_rows: list[dict]) -> dict[str, dict]:
     """노선 파일 + 노선별 정류장 파일 → {G노선id: DB 반영용 dict}. 정류장이나 시각이 없는 노선은 뺀다."""
     seqs: dict[str, list[dict]] = {}
@@ -79,6 +93,7 @@ def build_routes(route_rows: list[dict], station_rows: list[dict]) -> dict[str, 
         if kind is None or not stations or (None in up and None in down):
             continue  # 운행 여부를 알 수 없는 노선은 추천에서 뺀다
         turn = int(r["turnSeq"]) if r.get("turnSeq", "").isdigit() and int(r["turnSeq"]) > 0 else len(stations)
+        up_days, down_days = day_times(r, "up"), day_times(r, "down")
         stops = []
         for s in stations:
             seq = int(s["staOrder"])
@@ -89,6 +104,8 @@ def build_routes(route_rows: list[dict], station_rows: list[dict]) -> dict[str, 
                 "direction": r.get("endStationName", ""), "is_turn": seq == turn and r.get("turnSeq") == str(seq),
                 "first_min": None if first is None else (first + off) % 1440,
                 "last_min": None if last is None else (last + off) % 1440,
+                "day_windows": {d: [(f + off) % 1440, (l + off) % 1440]
+                                for d, (f, l) in (up_days if seq <= turn else down_days).items()},
             })
         peek = r.get("peekAlloc", "")
         out[f"G{r['routeId']}"] = {

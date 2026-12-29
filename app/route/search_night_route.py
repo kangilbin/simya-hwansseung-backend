@@ -13,10 +13,10 @@ from zoneinfo import ZoneInfo
 
 import holidays
 
-from app.bus.arrival import arrival_at
+from app.bus.arrival import arrival_at, cached_window, stop_window
 from app.bus.subway_arrival import subway_arrival
 from app.bus.hubs import NO_STOP, alight_note, build_index
-from app.bus.models import BusRoute, in_window
+from app.bus.models import BusRoute, catchable
 from app.bus.provider import BusProvider
 from app.core import config
 from app.core.geo import haversine_m, road_distance_m
@@ -35,6 +35,8 @@ TRANSFER_M = 300        # 환승: 내린 곳에서 이 직선거리 안의 다�
 TRANSFER_BASE_MIN = 3   # 환승 이동에 더하는 고정 시간(승강장·출입구 이동). 실제 역 구조는 몰라서 추정값
 TRANSFER_DETOUR = 1.3   # 환승 도보의 직선 → 도로 보정
 FARE_TIE_WON = 300      # 최소비용을 고를 때 이 금액 이내 차이는 같은 값으로 보고 더 빠른 쪽을 고른다(50원 아끼려고 40분 더 걸리는 경로를 1등으로 올리지 않는다)
+TRADE_WON = 2000        # 최소비용이라도 이 금액까지 더 내고
+TRADE_MIN = 30          # 이 분 이상 빨라지면 그쪽을 고른다(1,300원 아끼려고 2시간 반 더 걸리는 경로를 1등으로 올리지 않는다)
 NEAR_DEST_M = 3000      # 환승해서 탈 노선은 목적지 이 거리 안에 정류장이 하나라도 있어야 한다
 KST = ZoneInfo("Asia/Seoul")
 
@@ -120,20 +122,25 @@ class Cand(_CandMixin):
 
 
 def _pick_cheapest(items, fare, minutes):
-    """최소비용: 가장 싼 요금에서 FARE_TIE_WON 이내인 것들 중 가장 빠른 것."""
+    """최소비용: 가장 싼 요금에서 FARE_TIE_WON 이내인 것들 중 가장 빠른 것.
+    단, 그것보다 TRADE_WON 이내로 더 내고 TRADE_MIN 분 이상 빠른 것이 있으면 그중 가장 빠른 것."""
     lo = min(fare(i) for i in items)
-    return min((i for i in items if fare(i) <= lo + FARE_TIE_WON), key=lambda i: (minutes(i), fare(i)))
+    base = min((i for i in items if fare(i) <= lo + FARE_TIE_WON), key=lambda i: (minutes(i), fare(i)))
+    faster = [i for i in items if fare(i) <= fare(base) + TRADE_WON and minutes(i) <= minutes(base) - TRADE_MIN]
+    return min(faster, key=lambda i: (minutes(i), fare(i))) if faster else base
 
 
-def _stop_open(stop, minute: int, weekend: bool = False) -> bool:
-    """이 정류소의 첫차·막차 시간창에 minute(자정 기준 분)이 들어가는가. 시간창을 모르면 열려 있다고 본다.
+def _stop_open(stop, minute: int, weekend: bool = False, day: str = "weekday", wait: int = 0) -> bool:
+    """minute(자정 기준 분)에 닿아 이 정류소에서 탈 수 있는가(`catchable`). 시간창을 모르면 열려 있다고 본다.
     일요일·공휴일(`weekend`)이고 주말 열차 시간표가 있는 역은 그 시간표의 첫차·막차로 판단한다."""
     first, last = stop.first_min, stop.last_min
     if weekend and stop.departs_we:
         first, last = stop.departs_we[0] % 1440, stop.departs_we[-1] % 1440
+    elif window := stop.day_window(day):
+        first, last = window
     if first is None or last is None:
         return True
-    return in_window(first, last, minute % 1440)
+    return catchable(first, last, minute, wait)
 
 
 def _last_leg_min(taxi_m: float) -> int:
@@ -229,11 +236,12 @@ def _near(routes: list[BusRoute], grid, lat: float, lng: float, radius_m: float)
 
 def _transfer_cands(
     routes: list[BusRoute], origin: Place, dest: Place, at: datetime, direct_m: float, hubs: dict[str, str],
+    closed: frozenset = frozenset(),
 ) -> list[TCand]:
     """환승 1회 후보 중 (최소비용, 최단시간) 하나씩. 없으면 빈 목록."""
     grid = _grid(routes)
     now_min = at.hour * 60 + at.minute
-    weekend = is_weekend_service(at)
+    weekend, day = is_weekend_service(at), service_day(at)
     near_dest = {ri for ri, _, _ in _near(routes, grid, dest.lat, dest.lng, NEAR_DEST_M)}
     if not near_dest:
         return []
@@ -243,9 +251,9 @@ def _transfer_cands(
     boards: dict[int, tuple[int, float]] = {}
     for ri, si, w in _near(routes, grid, origin.lat, origin.lng, MAX_WALK_M):
         r, st = routes[ri], routes[ri].stops[si]
-        if NO_STOP.search(st.name) or not r.is_running(at):
+        if NO_STOP.search(st.name) or not r.is_running(at) or (r.id, st.id) in closed:
             continue
-        if not _stop_open(st, now_min + round(w / WALK_M_PER_MIN), weekend):
+        if not _stop_open(st, now_min + round(w / WALK_M_PER_MIN), weekend, day, r.interval_min // 2):
             continue
         if ri not in boards or w < boards[ri][1]:
             boards[ri] = (si, w)
@@ -259,7 +267,7 @@ def _transfer_cands(
         b = routes[rj]
         cheap = fast = None
         for zj in range(yj + 1, min(len(b.stops), yj + 1 + MAX_RIDE_STOPS)):
-            ride = round((zj - yj) * b.avg_stop_minutes)
+            ride = b.ride_minutes(yj, zj)
             if ride > MAX_RIDE_MIN:
                 break
             z = b.stops[zj]
@@ -287,7 +295,7 @@ def _transfer_cands(
         wait_a = a.interval_min // 2
         walk_min = round(walk_m / WALK_M_PER_MIN)
         for xi in range(bi + 1, min(len(a.stops), bi + 1 + MAX_RIDE_STOPS)):
-            ride_a = round((xi - bi) * a.avg_stop_minutes)
+            ride_a = a.ride_minutes(bi, xi)
             if ride_a > MAX_RIDE_MIN:
                 break
             sx = a.stops[xi]
@@ -301,7 +309,7 @@ def _transfer_cands(
                         continue
                     tr_m = dist * TRANSFER_DETOUR
                     arrive = now_min + walk_min + wait_a + ride_a + round(tr_m / WALK_M_PER_MIN) + TRANSFER_BASE_MIN
-                    if not _stop_open(sy, arrive, weekend):
+                    if (b.id, sy.id) in closed or not _stop_open(sy, arrive, weekend, day, b.interval_min // 2):
                         continue  # 갈아탈 시각에 B 노선 막차가 지났다
                     for pick in set(alights(rj, yj)) - {None}:
                         zj, ride_b, d, note = pick
@@ -326,6 +334,7 @@ def _boards(routes: list[BusRoute], origin: Place) -> list[tuple[BusRoute, list[
 
 def _route_candidates(
     route: BusRoute, near: list[tuple[int, float]], dest: Place, at: datetime, direct_m: float, hubs: dict[str, str],
+    closed: frozenset = frozenset(),
 ) -> tuple[Cand, Cand] | None:
     """이 노선의 (가장 싼 후보, 가장 빠른 후보). 탈 수 없으면 None."""
     stops = route.stops
@@ -337,10 +346,12 @@ def _route_candidates(
     fastest: tuple[tuple, Cand] | None = None
     for board_i, walk in boards:
         walk_min = round(walk / WALK_M_PER_MIN)
-        if not _stop_open(stops[board_i], at.hour * 60 + at.minute + walk_min, is_weekend_service(at)):
+        if (route.id, stops[board_i].id) in closed:
+            continue
+        if not _stop_open(stops[board_i], at.hour * 60 + at.minute + walk_min, is_weekend_service(at), service_day(at), wait):
             continue  # 걸어서 닿는 시각에 이미 막차가 지났거나 첫차 전이면 탈 수 없다
         for j in range(board_i + 1, min(len(stops), board_i + 1 + MAX_RIDE_STOPS)):
-            ride_min = round((j - board_i) * route.avg_stop_minutes)
+            ride_min = route.ride_minutes(board_i, j)
             if ride_min > MAX_RIDE_MIN:
                 break
             s = stops[j]
@@ -368,7 +379,7 @@ def _alt_routes(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRo
     b, a = route.stops[board_i].id, route.stops[alight_i].id
     out: list[str] = []
     for r in routes:
-        if r.id == route.id or r.name in out or not r.is_running(at):
+        if r.id == route.id or r.name == route.name or r.name in out or not r.is_running(at):  # 같은 이름은 지하철의 다른 운행 패턴
             continue
         ids = [s.id for s in r.stops]
         if b in ids and a in ids and ids.index(b) < ids.index(a):
@@ -379,6 +390,14 @@ def _alt_routes(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRo
 
 
 _KR_HOLIDAYS = holidays.country_holidays("KR")
+
+
+def service_day(at: datetime) -> str:
+    """버스 요일 시간표 구분: weekday | sat | sun | hol. 새벽 0~4시는 전날 운행의 연장으로 본다."""
+    d = (at - timedelta(days=1) if at.hour < 4 else at).date()
+    if d in _KR_HOLIDAYS:
+        return "hol"
+    return {5: "sat", 6: "sun"}.get(d.weekday(), "weekday")
 
 
 def is_weekend_service(at: datetime) -> bool:
@@ -413,6 +432,8 @@ def _schedule(route: BusRoute, board_i: int, at: datetime, reach_min: int, after
         last_time=_hhmm(departs[-1]) if day == "weekend" else (_hhmm(stop.last_min) if stop.last_min is not None else ""),
         day_type=day,
     )
+    if window := stop.day_window(service_day(at)):  # 토·일·공휴일 전용 첫차·막차가 있는 버스
+        out.update(first_time=_hhmm(window[0]), last_time=_hhmm(window[1]), day_type="weekend")
     if not departs:
         return out
     upcoming = [d for d in departs if d >= catch][:NEXT_TRAINS]
@@ -450,9 +471,12 @@ def _bus_leg(
     routes: list[BusRoute], at: datetime, reach_min: int, after_reach: bool = False,
 ) -> BusLeg:
     stops = route.stops
+    schedule = _schedule(route, board_i, at, reach_min, after_reach)
+    if window := cached_window(route.id, stops[board_i].id, at):  # 당일 조회한 서울 버스 첫차·막차
+        schedule.update(first_time=_hhmm(window[0]), last_time=_hhmm(window[1]))
     return BusLeg(
         board_stop_id=stops[board_i].id, route_id=route.id, alight_stop_id=stops[alight_i].id,
-        **_schedule(route, board_i, at, reach_min, after_reach), **({} if after_reach else _live(route, board_i, alight_i, routes, at)),
+        **schedule, **({} if after_reach else _live(route, board_i, alight_i, routes, at)),
         route_name=route.name, mode="subway" if route.kind == "subway" else "bus", board=stops[board_i].name, alight=stops[alight_i].name,
         direction=stops[board_i].direction, alight_note=note,
         stops=alight_i - board_i, minutes=ride_min, fare=route.fare,
@@ -481,6 +505,58 @@ def _bus_option(c: Cand | TCand, leg: TaxiLeg, direct_fare: int, at: datetime, r
     )
 
 
+def _picks(
+    routes: list[BusRoute], origin: Place, dest: Place, at: datetime, direct_m: float, hubs: dict[str, str], closed: frozenset,
+) -> dict[tuple, Cand | TCand]:
+    """1) 노선마다 (가장 싼, 가장 빠른) 후보 → 2) 전체에서 최소비용·최단시간 후보 하나씩."""
+    cands: list[Cand | TCand] = []
+    for route, near in _boards(routes, origin):
+        if route.is_running(at) and (pair := _route_candidates(route, near, dest, at, direct_m, hubs, closed)):
+            cands.extend(pair)
+    cands.extend(_transfer_cands(routes, origin, dest, at, direct_m, hubs, closed))
+    if not cands:
+        return {}
+    fare = {id(c): c.est_fare(dest, at) for c in cands}
+    return {c.key: c for c in (_pick_cheapest(cands, lambda c: fare[id(c)], lambda c: c.est_minutes()),
+                               min(cands, key=lambda c: (c.est_minutes(), fare[id(c)])))}
+
+
+def _boarding(c: Cand | TCand) -> list[tuple[str, str, int, int]]:
+    """후보가 버스·열차에 타는 지점들: (노선 id, 정류장 id, 출발 후 그곳에 닿기까지 분, 배차 대기 분)."""
+    if isinstance(c, TCand):
+        return [(c.a.id, c.a.stops[c.a_board].id, c.walk_min, c.wait_a),
+                (c.b.id, c.b.stops[c.b_board].id, c.walk_min + c.wait_a + c.ride_a + c.tr_min, c.wait_b)]
+    return [(c.route.id, c.route.stops[c.board_i].id, c.walk_min, c.wait_min)]
+
+
+def _missed(picks: dict, at: datetime) -> set[tuple[str, str]]:
+    """고른 후보의 승차 지점 중, 당일 첫차·막차를 조회해 보니 탈 수 없는 곳(서울 버스만 조회한다)."""
+    stops = {b for c in picks.values() for b in _boarding(c)}
+    if not stops:
+        return set()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        windows = list(pool.map(lambda s: (s, stop_window(s[0], s[1], at)), stops))
+    now = at.hour * 60 + at.minute
+    return {(rid, sid) for (rid, sid, reach, wait), w in windows if w and not catchable(*w, now + reach, wait)}
+
+
+RECHECK_LIMIT = 3   # 막차가 지난 후보를 빼고 다시 고르는 횟수 상한(호출·응답 시간 보호)
+
+
+def _confirmed_picks(
+    routes: list[BusRoute], origin: Place, dest: Place, at: datetime, direct_m: float, hubs: dict[str, str],
+) -> dict[tuple, Cand | TCand]:
+    """DB 의 평일 시각으로 고른 뒤 당일 시각으로 확인한다. 탈 수 없는 것은 빼고 다시 고른다."""
+    closed: set[tuple[str, str]] = set()
+    for _ in range(RECHECK_LIMIT):
+        picks = _picks(routes, origin, dest, at, direct_m, hubs, frozenset(closed))
+        missed = _missed(picks, at)
+        if not missed:
+            return picks
+        closed |= missed
+    return {k: c for k, c in picks.items() if not any((rid, sid) in closed for rid, sid, *_ in _boarding(c))}
+
+
 def search_night_route(
     origin: Place, dest: Place, depart_at: datetime | None, provider: BusProvider,
     directions: Directions | None = None,
@@ -494,18 +570,7 @@ def search_night_route(
     hubs = _hubs(provider)
     routes = provider.night_routes()
 
-    # 1) 노선마다 (가장 싼, 가장 빠른) 후보 → 2) 전체에서 최소비용·최단시간 후보 하나씩
-    cands: list[Cand] = []
-    for route, near in _boards(routes, origin):
-        if route.is_running(at) and (pair := _route_candidates(route, near, dest, at, direct_m, hubs)):
-            cands.extend(pair)
-    cands.extend(_transfer_cands(routes, origin, dest, at, direct_m, hubs))
-    picks: dict[tuple, Cand | TCand] = {}
-    if cands:
-        fare = {id(c): c.est_fare(dest, at) for c in cands}
-        for c in (_pick_cheapest(cands, lambda c: fare[id(c)], lambda c: c.est_minutes()),
-                  min(cands, key=lambda c: (c.est_minutes(), fare[id(c)]))):
-            picks[c.key] = c
+    picks = _confirmed_picks(routes, origin, dest, at, direct_m, hubs)
 
     # 3) 고른 후보와 택시만 타는 경우의 택시 구간만 실제 도로로 바로잡는다(최대 3번, 병렬)
     def direct_leg() -> TaxiLeg:

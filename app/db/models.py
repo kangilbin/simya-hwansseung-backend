@@ -48,3 +48,4 @@ class RouteStopRow(Base):
     last_min: Mapped[int | None] = mapped_column(Integer, nullable=True)   # 이 정류소 막차(분)
     departs: Mapped[str | None] = mapped_column(Text, nullable=True)       # 이 정류소 출발 시각들(분, 쉼표로 구분, 새벽은 +1440). 열차 시간표가 있는 지하철만(평일)
     departs_we: Mapped[str | None] = mapped_column(Text, nullable=True)    # 주말·공휴일 출발 시각들(같은 형식)
+    day_windows: Mapped[str | None] = mapped_column(Text, nullable=True)  # 요일별 첫차·막차 JSON {"sat":[첫,막],...}

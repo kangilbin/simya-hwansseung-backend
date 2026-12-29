@@ -1,10 +1,11 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi.testclient import TestClient
 
 from app.main import app
 from app.taxi.fare import estimate_fare
 
+from app.bus.models import BusRoute, Stop
 from app.bus.provider import SampleBusProvider, get_provider
 from app.taxi.directions import Road, get_directions
 
@@ -329,13 +330,13 @@ def test_arrival_parse_and_fallback(monkeypatch):
     monkeypatch.setattr(arrival.config, "SERVICE_KEY", "k")
     class R:
         def raise_for_status(self): pass
-        def json(self): return {"msgBody": {"itemList": [
-            {"busRouteId": "1", "exps1": "258", "exps2": "763", "arrmsg1": "4분18초후"},
-            {"busRouteId": "2", "exps1": "0", "exps2": "0", "arrmsg1": "운행종료"}]}}
+        def json(self): return {"msgHeader": {"headerCd": "0"}, "msgBody": {"itemList": [
+            {"stId": "s", "exps1": "258", "exps2": "763", "arrmsg1": "4분18초후"},
+            {"stId": "t", "exps1": "0", "exps2": "0", "arrmsg1": "운행종료"}]}}
     monkeypatch.setattr(arrival.httpx, "get", lambda *a, **k: R())
     assert arrival.arrival_at("s", "1") == arrival.Arrival(258, 763, "")
-    assert arrival.arrival_at("s", "2") == arrival.Arrival(None, None, "운행종료")
-    assert arrival.arrival_at("s", "3") is None
+    assert arrival.arrival_at("t", "1") == arrival.Arrival(None, None, "운행종료")
+    assert arrival.arrival_at("u", "1") is None
     arrival._cache.clear()
     def boom(*a, **k): raise arrival.httpx.ConnectError("x")
     monkeypatch.setattr(arrival.httpx, "get", boom)
@@ -417,6 +418,108 @@ def test_arrival_failure_is_not_retried_immediately(monkeypatch):
         n["calls"] += 1
         raise arrival.httpx.ConnectError("x")
     monkeypatch.setattr(arrival.httpx, "get", boom)
-    assert arrival.arrival_at("s1", "1") is None and arrival.arrival_at("s1", "2") is None
+    assert arrival.arrival_at("s1", "1") is None and arrival.arrival_at("s2", "1") is None
     assert n["calls"] == 1   # 두 번째는 실패 직후라 부르지 않는다
     arrival._failed.clear()
+
+
+def test_bus_uses_day_specific_window_on_weekend_and_holiday():
+    from app.bus.models import Stop
+    from app.route.search_night_route import _stop_open, service_day
+    kst = lambda s: datetime.fromisoformat(s + "+09:00")
+    assert service_day(kst("2026-12-26T23:30:00")) == "sat"
+    assert service_day(kst("2026-12-27T00:30:00")) == "sat"   # 일요일 새벽 = 토요일 밤 운행
+    assert service_day(kst("2026-12-27T23:30:00")) == "sun"
+    assert service_day(kst("2026-12-25T23:30:00")) == "hol"
+    st = Stop("a", "정류장", 37.5, 127.0, first_min=5 * 60, last_min=23 * 60 + 50,
+              day_windows=(("sun", 6 * 60, 23 * 60),))
+    at = 23 * 60 + 30
+    assert _stop_open(st, at)
+    assert not _stop_open(st, at, day="sun")
+    assert not _stop_open(st, at, day="hol")   # 공휴일 값이 없으면 일요일 값
+    assert _stop_open(st, at, day="sat")       # 토요일 값이 없으면 평일 값
+
+
+def test_seoul_day_window_is_fetched_once_and_kept(monkeypatch):
+    from app.bus import arrival
+    monkeypatch.setattr(arrival.config, "SERVICE_KEY", "k")
+    calls = []
+    class R:
+        def raise_for_status(self): pass
+        def json(self): return {"msgHeader": {"headerCd": "0"}, "msgBody": {"itemList": [
+            {"stId": "s", "firstTm": "20261229042900", "lastTm": "20261230003400"},
+            {"stId": "same", "firstTm": "20261229114800", "lastTm": "20261229114800"}]}}
+    monkeypatch.setattr(arrival.httpx, "get", lambda *a, **k: calls.append(1) or R())
+    now = datetime.now(arrival.KST)
+    assert arrival.stop_window("100", "s", now) == (4 * 60 + 29, 34)
+    arrival._cache.clear()
+    arrival._windows.clear()                              # 서버를 다시 켜도 파일에서 읽는다
+    assert arrival.stop_window("100", "s", now) == (4 * 60 + 29, 34)
+    assert arrival.stop_window("100", "same", now) is None   # 첫차=막차는 쓰지 않는다
+    assert arrival.stop_window("G1", "s", now) is None
+    assert arrival.stop_window("100", "s", now + timedelta(days=3)) is None   # 다른 날은 모른다
+    assert len(calls) == 1
+
+
+def test_search_drops_bus_whose_last_bus_has_left_today(monkeypatch):
+    from app.route import search_night_route as m
+    at = datetime.now(m.KST)
+    class C:
+        def __init__(self, rid): self.key = rid
+    closed_seen = []
+    def picks(*args):
+        closed = args[-1]
+        closed_seen.append(closed)
+        return {} if ("1", "a") in closed else {"1": C("1")}
+    monkeypatch.setattr(m, "_picks", picks)
+    monkeypatch.setattr(m, "_boarding", lambda c: [(c.key, "a", 0, 0)])
+    now = at.hour * 60 + at.minute
+    monkeypatch.setattr(m, "stop_window", lambda *a: ((now - 120) % 1440, (now - 60) % 1440))
+    assert m._confirmed_picks([], None, None, at, 0, {}) == {}
+    assert len(closed_seen) == 2
+    monkeypatch.setattr(m, "stop_window", lambda *a: ((now - 60) % 1440, (now + 60) % 1440))
+    assert list(m._confirmed_picks([], None, None, at, 0, {})) == ["1"]
+
+
+def test_alt_routes_skips_other_patterns_with_the_same_name():
+    from app.bus.models import BusRoute, Stop
+    from app.route.search_night_route import _alt_routes
+    stops = (Stop("a", "가", 37.5, 127.0), Stop("b", "나", 37.5, 127.03))
+    make = lambda rid, name: BusRoute(rid, name, 1500, stops, service_start_min=0, service_end_min=1439)
+    routes = [make("1", "9호선"), make("2", "9호선"), make("3", "급행")]
+    assert _alt_routes(routes[0], 0, 1, routes, datetime.fromisoformat("2026-12-22T12:00:00+09:00")) == ["급행"]
+
+
+def test_airport_buses_are_not_recommended():
+    at = datetime(2026, 12, 29, 12, 0)
+    def route(route_type):
+        return BusRoute(id="r", name="6002", fare=3000, stops=(), service_start_min=0, service_end_min=1439,
+                        route_type=route_type)
+    for airport in ("1", "리무진형 공항버스", "일반형 공항버스", "좌석형 공항버스"):
+        assert not route(airport).is_running(at)
+    for other in ("3", "15", "공항철도"):
+        assert route(other).is_running(at)
+
+
+def test_ride_time_is_not_shorter_than_the_distance_allows():
+    stops = tuple(Stop(str(i), "s", 37.5, lng) for i, lng in enumerate((127.0, 127.005, 127.3)))
+    route = BusRoute(id="x", name="M1", fare=2800, stops=stops, avg_stop_minutes=2.0)
+    assert route.ride_minutes(0, 1) == 2       # 가까운 정류장은 평균 그대로
+    assert route.ride_minutes(0, 2) >= 26      # 약 26km 를 4분에 갈 수는 없다
+
+
+def test_first_bus_within_the_wait_is_catchable():
+    from app.bus.models import catchable
+    first, last = 45, 163                                  # 00:45 ~ 02:43
+    assert catchable(first, last, 43, wait=11)             # 2분 기다리면 첫차
+    assert not catchable(first, last, 20, wait=11)         # 25분은 배차 대기를 넘는다
+    assert not catchable(first, last, 170, wait=11)        # 막차 뒤
+
+
+def test_cheapest_pays_a_little_more_to_save_a_lot_of_time():
+    from app.route.search_night_route import _pick_cheapest
+    pick = lambda *items: _pick_cheapest(items, lambda i: i[0], lambda i: i[1])
+    assert pick((1500, 207), (2800, 58)) == (2800, 58)     # 1,300원 더 내고 149분 단축
+    assert pick((1500, 90), (3500, 60)) == (3500, 60)      # 경계: 2,000원, 30분
+    assert pick((1500, 90), (3600, 40)) == (1500, 90)      # 2,000원 넘게 비싸다
+    assert pick((1500, 80), (2800, 55)) == (1500, 80)      # 30분까지는 빨라지지 않는다

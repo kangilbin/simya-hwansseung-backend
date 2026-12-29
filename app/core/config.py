@@ -25,6 +25,7 @@ SEOUL_OPENAPI_KEY = os.environ.get("SEOUL_OPENAPI_KEY", "")  # 서울 열린데�
 SUBWAY_LIVE = os.environ.get("SUBWAY_LIVE", "") == "1"
 SUBWAY_DAILY_LIMIT = int(os.environ.get("SUBWAY_DAILY_LIMIT", "950"))   # 한도 1,000건. 활용사례 등록 뒤 올린다
 SUBWAY_USAGE_FILE = _ROOT / "data" / "subway_usage.json"
+SEOUL_TIMES_FILE = _ROOT / "data" / "seoul_times_cache.json"   # 당일 조회한 서울 정류소별 첫차·막차
 # 네이버 클라우드 Maps(길찾기 Directions 5). 비어 있으면 길찾기를 쓰지 않고 직선 기반 추정으로만 계산한다.
 NAVER_MAPS_CLIENT_ID = os.environ.get("NAVER_MAPS_CLIENT_ID", "")
 NAVER_MAPS_CLIENT_SECRET = os.environ.get("NAVER_MAPS_CLIENT_SECRET", "")
