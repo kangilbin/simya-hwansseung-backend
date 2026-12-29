@@ -523,3 +523,17 @@ def test_cheapest_pays_a_little_more_to_save_a_lot_of_time():
     assert pick((1500, 90), (3500, 60)) == (3500, 60)      # 경계: 2,000원, 30분
     assert pick((1500, 90), (3600, 40)) == (1500, 90)      # 2,000원 넘게 비싸다
     assert pick((1500, 80), (2800, 55)) == (1500, 80)      # 30분까지는 빨라지지 않는다
+
+
+def test_subway_headway_follows_the_time_and_counts_other_destinations():
+    from app.route.search_night_route import _headway
+    def line(rid, ids, departs):
+        stops = tuple(Stop(i, i, 37.5, 127.0, departs=departs) for i in ids)
+        return BusRoute(id=rid, name=rid, fare=1550, stops=stops, kind="subway", route_type="2호선")
+    noon, night = (720, 732, 744), (1380, 1398, 1416)
+    a = line("성수행", ["a", "b", "c"], noon + night)
+    b = line("삼성행", ["a", "b", "c", "d"], tuple(t + 6 for t in noon))
+    loop = line("반대방향", ["a", "x", "y", "z", "w", "v", "c"], (723, 735))
+    assert _headway(a, 0, 2, [a, b, loop], "weekday", 725) == 6     # 두 행선지를 합친다
+    assert _headway(a, 0, 2, [a, b, loop], "weekday", 1390) == 18   # 밤에는 밤 간격
+    assert _headway(a, 0, 2, [a, b, loop], "weekday", 300) is None

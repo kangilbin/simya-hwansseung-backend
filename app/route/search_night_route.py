@@ -8,6 +8,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from statistics import median
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -415,6 +416,27 @@ def _hhmm(minute: int) -> str:
 NEXT_TRAINS = 4   # 시간표에 보여줄 다음 열차 수
 
 
+HEADWAY_WINDOW_MIN = 30   # 배차 간격은 타는 시각 앞뒤 이만큼의 열차로 센다(하루 한 값이면 낮에도 밤 간격이 나온다)
+
+
+def _headway(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRoute], day: str, catch: int) -> int | None:
+    """지하철 배차 간격(분). 타는 역에서 내리는 역까지 가는 같은 호선의 열차를 행선지와 상관없이 모아 센다.
+    순환선을 반대로 돌아 닿는 열차는 정류장 수가 훨씬 많아 빠진다. 열차가 2대 미만이면 None."""
+    board, alight, span = route.stops[board_i].id, route.stops[alight_i].id, alight_i - board_i
+    times: set[int] = set()
+    for r in routes:
+        if r.kind != "subway" or r.route_type != route.route_type:
+            continue
+        ids = [s.id for s in r.stops]
+        if board not in ids or alight not in ids[ids.index(board) + 1 : ids.index(board) + span + 3]:
+            continue
+        stop = r.stops[ids.index(board)]
+        departs = (stop.departs_we or stop.departs) if day == "weekend" else stop.departs
+        times.update(d for d in departs if abs(d - catch) <= HEADWAY_WINDOW_MIN)
+    gaps = [b - a for a, b in zip(sorted(times), sorted(times)[1:])]
+    return max(1, round(median(gaps))) if gaps else None
+
+
 def _schedule(route: BusRoute, board_i: int, at: datetime, reach_min: int, after_reach: bool = False) -> dict:
     """승차 정류소의 도착 예정·시간표. 열차 시간표(departs)가 있으면 정확히, 없으면 평균 배차 간격으로 안내한다.
     주말·공휴일엔 주말 시간표를 쓰되, 거기에 탈 수 있는 열차가 남아 있지 않으면(데이터가 자정 전에 끊긴 경우 등) 평일 시간표로 대신한다."""
@@ -474,6 +496,10 @@ def _bus_leg(
     schedule = _schedule(route, board_i, at, reach_min, after_reach)
     if window := cached_window(route.id, stops[board_i].id, at):  # 당일 조회한 서울 버스 첫차·막차
         schedule.update(first_time=_hhmm(window[0]), last_time=_hhmm(window[1]))
+    if route.kind == "subway":
+        catch = at.hour * 60 + at.minute + (1440 if at.hour < 4 else 0) + (reach_min if after_reach else 0)
+        if headway := _headway(route, board_i, alight_i, routes, schedule["day_type"], catch):
+            schedule["interval_min"] = headway
     return BusLeg(
         board_stop_id=stops[board_i].id, route_id=route.id, alight_stop_id=stops[alight_i].id,
         **schedule, **({} if after_reach else _live(route, board_i, alight_i, routes, at)),
