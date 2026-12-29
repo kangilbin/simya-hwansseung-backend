@@ -1,9 +1,11 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app import batch
 from app.bus.provider import StaticBusProvider, set_provider
 from app.bus.repo import load_routes
 from app.db import models as _models  # noqa: F401  (테이블 등록)
@@ -23,7 +25,9 @@ async def lifespan(app: FastAPI):
                 routes = await load_routes(s)
                 if routes:
                     set_provider(StaticBusProvider(routes))
+        monthly = batch.start()
         yield
+        await asyncio.to_thread(batch.stop, monthly)
     if db.engine is not None:
         await db.engine.dispose()
 

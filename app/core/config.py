@@ -49,6 +49,8 @@ GEOCODE_MONTHLY_LIMIT = int(os.environ.get("GEOCODE_MONTHLY_LIMIT", "1000000"))
 GEOCODE_USAGE_FILE = _ROOT / "data" / "geocode_usage.json"
 # 데이터 재로드 같은 관리 기능용 토큰. 비워 두면 관리 기능이 꺼진다.
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
+# 월간 데이터 갱신을 이 서버에서 돌릴지(app/batch.py). 개발용 서버가 같은 DB 를 함께 갱신하지 않게 기본은 꺼 둔다.
+MONTHLY_REFRESH = os.environ.get("MONTHLY_REFRESH", "") == "1"
 NIGHT_ROUTES_JSON = _ROOT / "data" / "night_routes.json"
 
 # MariaDB: mysql+aiomysql://사용자:비번@호스트:3306/DB이름 (.env 에만 적는다). 비우면 SQLite 파일을 쓴다.

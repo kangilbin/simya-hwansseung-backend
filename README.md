@@ -33,7 +33,7 @@ cp .env.example .env        # TAGO_SERVICE_KEY, DATABASE_URL 입력 (커밋 금�
 - `GET /health/db`, `GET /v1/stops/nearby?lat=&lng=&radius_m=`
 
 ## 도커 배포
-서버에 떠 있는 `mariadb` 컨테이너를 그대로 쓰고, 컴포즈에는 API 와 월간 갱신(scheduler)만 있습니다. API 컨테이너를 같은 도커 네트워크에 붙여 컨테이너 이름으로 접속합니다.
+서버에 떠 있는 `mariadb` 컨테이너를 그대로 쓰고, 컴포즈에는 API 만 있습니다. API 컨테이너를 같은 도커 네트워크에 붙여 컨테이너 이름으로 접속합니다.
 
 이미지는 Jenkins 가 이 저장소를 받아 `night-hop:latest` 로 만들고, 실행은 서버에서 직접 합니다. 서버의 실행 폴더에는 `docker-compose.yml`, `.env`, `data/` 만 있으면 됩니다.
 
@@ -44,7 +44,6 @@ cp .env.example .env        # TAGO_SERVICE_KEY, DATABASE_URL 입력 (커밋 금�
   docker inspect mariadb -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
   ```
   `bridge` 만 나오면 이름으로 접속할 수 없는 기본 네트워크입니다. `docker network create db-net && docker network connect db-net mariadb` 로 하나 만들어 붙이고 `db-net` 을 적습니다(컨테이너 재시작 없음).
-- `ADMIN_TOKEN=` `openssl rand -hex 24` 로 만든 값. 갱신한 데이터를 API 에 바로 반영할 때 씁니다.
 
 ```bash
 mkdir -p data                     # 이전 data/ 폴더를 통째로 복사. subway_stations.csv 가 없으면 월간 갱신이 돌지 않는다
@@ -56,15 +55,13 @@ curl http://127.0.0.1:8000/health/db
 - 되돌리기: `docker tag night-hop:빌드번호 night-hop:latest` 후 `docker compose up -d`
 - Jenkins 없이 만들 때: 저장소에서 `docker build -t night-hop:latest .`
 - API 는 기본으로 서버 안(127.0.0.1)에서만 열립니다(`API_HOST`, `API_PORT` 로 변경). 서버에서 `tailscale serve --bg 8000` 을 실행하면 같은 tailnet 의 기기에서 HTTPS 주소로 접속할 수 있습니다.
-- 월간 갱신도 함께 켜집니다. 매달 1일(휴일이면 다음 평일) 11시에 돌고, 이번 달 갱신이 안 돼 있으면 평일 05시 이후에는 켜자마자 시작합니다. 기록: `docker compose logs scheduler`. API 만 켜려면 `docker compose up -d api`
+- 월간 데이터 갱신은 API 안에서 돕니다(아래 "데이터 자동 갱신"). 끄려면 `.env` 에 `MONTHLY_REFRESH=0`
 
 ### 나중에 다른 data/ 로 통째로 바꾸기
 새 `data/` 파일들을 서버의 `data/` 에 덮어쓴 뒤 실행합니다. DB 의 노선·정류장이 새 `simya.db` 내용으로 바뀌고(합쳐지지 않음), 사람이 지정한 거점은 남습니다.
 ```bash
-docker compose stop scheduler     # 갱신과 겹치지 않게
 docker compose run --rm api python scripts/copy_db.py data/simya.db --replace
 docker compose restart api
-docker compose start scheduler
 ```
 
 ### 택시 거점 판별 (우선순위)
@@ -100,10 +97,10 @@ USB 로 연결한 기기는 다시 꽂을 때마다 `adb reverse tcp:8000 tcp:80
 
 ## 데이터 자동 갱신
 
-```
-.venv/bin/python scripts/scheduler.py --server http://127.0.0.1:8000
-```
-
-API 서버와 별도 프로세스로 켜 두면 매달 1일(주말·공휴일이면 그 뒤 첫 평일)에 서울 버스·경기 버스·지하철을 갱신한다. `--status` 로 이번 달 남은 작업을 볼 수 있다. 기록은 `data/scheduler.log`.
+`MONTHLY_REFRESH=1` 이면 API 서버가 매달 1일 11시에 서울 버스·경기 버스·지하철을 갱신한다(`app/batch.py`). 1일이 주말·공휴일이면 그 뒤 첫 평일에 한다.
+- 켜거나 재시작했다고 바로 돌지 않는다. 시작일 11시에 서버가 꺼져 있었으면 다음 달에 한다. 급하면 `scripts/refresh_*.py` 를 직접 실행한다.
+- 실패하거나 서버 종료로 중단된 작업은 다음 평일 11시에 다시 한다.
+- `data/subway_stations.csv` 가 있어야 돈다. 기록은 `data/scheduler.log`.
+- 같은 DB 를 쓰는 서버가 여러 개면 한 곳에서만 켠다.
 
 경의중앙선·경강선은 지하철 API 에 없어 KRIC 파일에서 받는다. 새 파일이 올라오면(반기) `.venv/bin/python scripts/import_kric.py` 후 `scripts/refresh_subway.py` 를 실행한다.

@@ -1,39 +1,58 @@
-import sys
-from datetime import datetime
-from pathlib import Path
+import json
+from datetime import date
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import scheduler  # noqa: E402
+import pytest
 
-
-def test_1일부터_첫_평일에_실행한다():
-    assert scheduler.is_due(datetime(2027, 2, 1, 11))       # 1일이 평일(월)
-    assert not scheduler.is_due(datetime(2027, 1, 1, 11))   # 1일이 공휴일
-    assert not scheduler.is_due(datetime(2027, 1, 2, 11))   # 토요일
-    assert scheduler.is_due(datetime(2027, 1, 4, 11))       # 그 뒤 첫 평일
-    assert not scheduler.is_due(datetime(2027, 3, 1, 11))   # 1일이 공휴일(월)
-    assert not scheduler.is_due(datetime(2027, 2, 1, 3))    # 새벽
+from app import batch
 
 
-def test_실패한_작업만_다시_하고_성공한_작업은_그_달에_건너뛴다(tmp_path, monkeypatch):
-    monkeypatch.setattr(scheduler, "STATE", tmp_path / "state.json")
-    monkeypatch.setattr(scheduler, "LOG", tmp_path / "log.txt")
-    monkeypatch.setattr(scheduler, "STATIONS", tmp_path / "stations.csv")
+@pytest.fixture(autouse=True)
+def files(tmp_path, monkeypatch):
+    for name in ("STATE", "LOG", "STATIONS"):
+        monkeypatch.setattr(batch, name, tmp_path / name)
+    batch.STATIONS.touch()
+    batch._stop.clear()
+
+
+def run(day: date, fail: str = "") -> list[str]:
     calls = []
+    batch.run_due(day, runner=lambda s, a: calls.append(s) or (3 if s == fail else 0), reload=lambda: calls.append("reload"))
+    return calls
 
-    scheduler.run_due(datetime(2027, 1, 8, 11), runner=lambda s, a: calls.append(s) or 0)
-    assert calls == []                                       # 역 파일이 없으면 거점이 망가지므로 돌리지 않는다
-    scheduler.STATIONS.touch()
 
-    def runner(script, args):
-        calls.append(script)
-        return 3 if script == "refresh_gyeonggi.py" else 0
+ALL = ["refresh_data.py", "refresh_gyeonggi.py", "refresh_subway.py", "reload"]
 
-    scheduler.run_due(datetime(2027, 1, 8, 11), runner=runner)
-    assert calls == ["refresh_data.py", "refresh_gyeonggi.py", "refresh_subway.py"]
-    calls.clear()
-    scheduler.run_due(datetime(2027, 1, 11, 11), runner=runner)
-    assert calls == ["refresh_gyeonggi.py"]
-    calls.clear()
-    scheduler.run_due(datetime(2027, 2, 10, 11), runner=lambda s, a: calls.append(s) or 0)
-    assert len(calls) == 3                                   # 달이 바뀌면 전부 다시
+
+def test_시작일은_1일이고_휴일이면_첫_평일이다():
+    assert batch.start_day(2027, 2) == date(2027, 2, 1)    # 평일
+    assert batch.start_day(2027, 1) == date(2027, 1, 4)    # 1일 공휴일(금) → 월요일
+    assert batch.start_day(2027, 3) == date(2027, 3, 2)    # 1일 공휴일(월)
+
+
+def test_월중에_켜면_돌지_않고_다음_시작일에_돈다():
+    assert run(date(2026, 12, 29)) == []
+    assert run(date(2027, 1, 1)) == []
+    assert run(date(2027, 1, 4)) == ALL
+    assert run(date(2027, 1, 4)) == []                     # 같은 달에 두 번 돌지 않는다
+    assert run(date(2027, 1, 5)) == []
+    assert run(date(2027, 2, 1)) == ALL
+
+
+def test_실패한_작업만_다음_평일에_다시_한다():
+    assert run(date(2027, 1, 4), fail="refresh_gyeonggi.py") == ALL
+    assert run(date(2027, 1, 9)) == []                     # 토요일
+    assert run(date(2027, 1, 11)) == ["refresh_gyeonggi.py", "reload"]
+
+
+def test_서버가_꺼져_중단된_작업은_다음_평일에_이어서_한다():
+    batch.run_due(date(2027, 1, 4), runner=lambda s, a: batch._stop.set() or -1, reload=lambda: None)
+    batch._stop.clear()
+    assert json.loads(batch.STATE.read_text()) == {"started": "2027-01"}
+    assert run(date(2027, 1, 5)) == ALL
+
+
+def test_역_파일이_없으면_돌리지_않는다():
+    batch.STATIONS.unlink()                                # 거점 태깅에서 역세권이 빠지는 것을 막는다
+    assert run(date(2027, 1, 4)) == []
+    batch.STATIONS.touch()
+    assert run(date(2027, 1, 5)) == ALL
