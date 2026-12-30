@@ -144,6 +144,21 @@ def _stop_open(stop, minute: int, weekend: bool = False, day: str = "weekday", w
     return catchable(first, last, minute, wait)
 
 
+MAX_TRAIN_WAIT_MIN = 40   # 다음 열차가 이보다 늦게 오는 운행 패턴은 지금 탈 것으로 치지 않는다
+
+
+def _wait_min(route: BusRoute, stop, at: datetime, reach_min: int) -> int | None:
+    """타는 곳에서 기다리는 분. 열차 시간표가 있으면 닿은 뒤 첫 열차까지(MAX_TRAIN_WAIT_MIN 안에 없으면 None),
+    없으면(버스) 평균 배차 간격의 절반."""
+    if route.kind != "subway" or not stop.departs:
+        return route.interval_min // 2
+    catch = at.hour * 60 + at.minute + (1440 if at.hour < 4 else 0) + reach_min
+    # 일요일·공휴일은 주말 시간표만 본다(그 막차가 지났는데 평일 열차를 안내하면 놓친다)
+    departs = stop.departs_we if is_weekend_service(at) and stop.departs_we else stop.departs
+    wait = next((d - catch for d in departs if d >= catch), None)
+    return wait if wait is not None and wait <= MAX_TRAIN_WAIT_MIN else None
+
+
 def _last_leg_min(taxi_m: float) -> int:
     return max(1, round(taxi_m / WALK_M_PER_MIN)) if taxi_m <= WALK_ONLY_M else estimate_minutes(taxi_m)
 
@@ -254,7 +269,7 @@ def _transfer_cands(
         r, st = routes[ri], routes[ri].stops[si]
         if NO_STOP.search(st.name) or not r.is_running(at) or (r.id, st.id) in closed:
             continue
-        if not _stop_open(st, now_min + round(w / WALK_M_PER_MIN), weekend, day, r.interval_min // 2):
+        if not st.departs and not _stop_open(st, now_min + round(w / WALK_M_PER_MIN), weekend, day, r.interval_min // 2):
             continue
         if ri not in boards or w < boards[ri][1]:
             boards[ri] = (si, w)
@@ -293,8 +308,10 @@ def _transfer_cands(
     found: list[TCand] = []
     for ai, (bi, walk_m) in boards.items():
         a = routes[ai]
-        wait_a = a.interval_min // 2
         walk_min = round(walk_m / WALK_M_PER_MIN)
+        wait_a = _wait_min(a, a.stops[bi], at, walk_min)
+        if wait_a is None:
+            continue
         for xi in range(bi + 1, min(len(a.stops), bi + 1 + MAX_RIDE_STOPS)):
             ride_a = a.ride_minutes(bi, xi)
             if ride_a > MAX_RIDE_MIN:
@@ -310,11 +327,14 @@ def _transfer_cands(
                         continue
                     tr_m = dist * TRANSFER_DETOUR
                     arrive = now_min + walk_min + wait_a + ride_a + round(tr_m / WALK_M_PER_MIN) + TRANSFER_BASE_MIN
-                    if (b.id, sy.id) in closed or not _stop_open(sy, arrive, weekend, day, b.interval_min // 2):
+                    if (b.id, sy.id) in closed or (not sy.departs and not _stop_open(sy, arrive, weekend, day, b.interval_min // 2)):
                         continue  # 갈아탈 시각에 B 노선 막차가 지났다
+                    wait_b = _wait_min(b, sy, at, arrive - now_min)
+                    if wait_b is None:
+                        continue
                     for pick in set(alights(rj, yj)) - {None}:
                         zj, ride_b, d, note = pick
-                        found.append(TCand(a, bi, xi, b, yj, zj, walk_m, wait_a, ride_a, tr_m, b.interval_min // 2, ride_b, d, note))
+                        found.append(TCand(a, bi, xi, b, yj, zj, walk_m, wait_a, ride_a, tr_m, wait_b, ride_b, d, note))
             if sx.is_turn:
                 break
     if not found:
@@ -342,14 +362,16 @@ def _route_candidates(
     boards = [(i, w) for i, w in near if not NO_STOP.search(stops[i].name)]  # 이 버스가 서지 않는 정류장에서는 탈 수 없다
     if not boards:
         return None
-    wait = route.interval_min // 2
     cheapest: tuple[tuple, Cand] | None = None
     fastest: tuple[tuple, Cand] | None = None
     for board_i, walk in boards:
         walk_min = round(walk / WALK_M_PER_MIN)
         if (route.id, stops[board_i].id) in closed:
             continue
-        if not _stop_open(stops[board_i], at.hour * 60 + at.minute + walk_min, is_weekend_service(at), service_day(at), wait):
+        wait = _wait_min(route, stops[board_i], at, walk_min)
+        if wait is None:
+            continue  # 곧 오는 열차가 없는 운행 패턴
+        if not stops[board_i].departs and not _stop_open(stops[board_i], at.hour * 60 + at.minute + walk_min, is_weekend_service(at), service_day(at), wait):
             continue  # 걸어서 닿는 시각에 이미 막차가 지났거나 첫차 전이면 탈 수 없다
         for j in range(board_i + 1, min(len(stops), board_i + 1 + MAX_RIDE_STOPS)):
             ride_min = route.ride_minutes(board_i, j)
@@ -383,7 +405,7 @@ def _alt_routes(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRo
         if r.id == route.id or r.name == route.name or r.name in out or not r.is_running(at):  # 같은 이름은 지하철의 다른 운행 패턴
             continue
         ids = [s.id for s in r.stops]
-        if b in ids and a in ids and ids.index(b) < ids.index(a):
+        if b in ids and a in ids and ids.index(b) < ids.index(a) and _wait_min(r, r.stops[ids.index(b)], at, 0) is not None:
             out.append(r.name)
             if len(out) == 5:
                 break
@@ -477,8 +499,21 @@ def _live_targets(c: Cand | TCand) -> list[tuple[BusRoute, int]]:
 LIVE_WINDOW_S = 300   # 출발 시각이 지금과 이 안일 때만 지하철 실시간을 붙인다(하루 한도를 아낀다)
 
 
+_STARTED = datetime.now(KST)
+
+
+def _now() -> datetime:
+    """검색 기준 시각. 테스트 설정(config.FAKE_NOW)이 있으면 그 시각부터 흐른다."""
+    real = datetime.now(KST)
+    if not config.FAKE_NOW:
+        return real
+    return datetime.fromisoformat(config.FAKE_NOW).replace(tzinfo=KST) + (real - _STARTED)
+
+
 def _live(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRoute], at: datetime) -> dict:
     """서울·경기 버스와 지하철에 실시간 도착을 붙인다. 못 받으면 빈 값(지하철은 시간표로 안내한다)."""
+    if config.FAKE_NOW:   # 다른 시각으로 시험 중이면 지금의 실시간 도착은 맞지 않는다
+        return {}
     if _live_wanted(route):
         a = arrival_at(route.stops[board_i].id, route.id)
     elif config.SUBWAY_LIVE and route.kind == "subway" and abs((at - datetime.now(KST)).total_seconds()) <= LIVE_WINDOW_S:
@@ -486,6 +521,14 @@ def _live(route: BusRoute, board_i: int, alight_i: int, routes: list[BusRoute], 
     else:
         return {}
     return {} if a is None else dict(live=True, live_sec1=a.sec1, live_sec2=a.sec2, live_note=a.note)
+
+
+def _direction(stops, board_i: int) -> str:
+    """승차 정류장에서의 방면. 경기 노선은 회차한 뒤에도 방면이 회차점 이름으로 저장돼 있어 종점 이름으로 바꾼다."""
+    turn = next((i for i, s in enumerate(stops) if s.is_turn), None)
+    if turn is not None and board_i >= turn and stops[board_i].direction == stops[turn].name:
+        return stops[-1].name
+    return stops[board_i].direction
 
 
 def _bus_leg(
@@ -504,7 +547,8 @@ def _bus_leg(
         board_stop_id=stops[board_i].id, route_id=route.id, alight_stop_id=stops[alight_i].id,
         **schedule, **({} if after_reach else _live(route, board_i, alight_i, routes, at)),
         route_name=route.name, mode="subway" if route.kind == "subway" else "bus", board=stops[board_i].name, alight=stops[alight_i].name,
-        direction=stops[board_i].direction, alight_note=note,
+        direction=_direction(stops, board_i),
+        alight_note=note,
         stops=alight_i - board_i, minutes=ride_min, fare=route.fare,
         walk_m=int(walk_m),
         board_lat=stops[board_i].lat, board_lng=stops[board_i].lng,
@@ -587,7 +631,7 @@ def search_night_route(
     origin: Place, dest: Place, depart_at: datetime | None, provider: BusProvider,
     directions: Directions | None = None,
 ) -> SearchResponse:
-    at = depart_at or datetime.now(KST)
+    at = depart_at or _now()
     direct_m = road_distance_m(origin.lat, origin.lng, dest.lat, dest.lng)
     if direct_m <= WALK_ONLY_M:  # 걸어갈 만한 거리면 걷기가 기본이다. 버스·택시는 찾지 않는다.
         walk = _taxi_leg(origin.name or "출발지", origin.lat, origin.lng, dest, at, allow_walk=True)

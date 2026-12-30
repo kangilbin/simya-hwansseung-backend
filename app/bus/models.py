@@ -106,7 +106,13 @@ class BusRoute:
         return self.route_type == "1" or "공항버스" in self.route_type
 
     def is_running(self, at: datetime) -> bool:
-        if self.is_airport or not self.schedule_reliable:
+        if self.is_airport:
+            return False
+        # 열차 시간표가 있는 지하철은 운행 시간대로 거르지 않는다. 하루 몇 대뿐인 패턴(막차의 '○○행')이 오류로 걸러지면 안 되고,
+        # 탈 수 있는지는 다음 열차 시각으로 판단한다(search_night_route._wait_min).
+        if self.kind == "subway" and any(st.departs for st in self.stops):
+            return True
+        if not self.schedule_reliable:
             return False
         m = at.hour * 60 + at.minute
         s, e = self.service_start_min, self.service_end_min

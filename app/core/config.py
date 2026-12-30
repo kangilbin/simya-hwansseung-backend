@@ -26,6 +26,9 @@ SERVICE_KEY = os.environ.get("TAGO_SERVICE_KEY", "")
 SEOUL_OPENAPI_KEY = os.environ.get("SEOUL_OPENAPI_KEY", "")  # 서울 열린데이터광장 실시간 지하철 인증키
 # 지하철 실시간 도착. 앱 화면이 준비되기 전에는 꺼 둔다(SUBWAY_LIVE=1 로 켠다).
 SUBWAY_LIVE = os.environ.get("SUBWAY_LIVE", "") == "1"
+# 테스트 전용: 서버의 '지금'을 이 시각으로 친다(예: 2027-01-01T23:30, KST). 서버를 켠 뒤로 흐른 시간만큼 같이 흐른다.
+# 켜져 있으면 실시간 도착(지금 시각의 값)은 붙이지 않는다. .env 에 넣지 말고 실행할 때만 준다.
+FAKE_NOW = os.environ.get("FAKE_NOW", "")
 SUBWAY_DAILY_LIMIT = int(os.environ.get("SUBWAY_DAILY_LIMIT", "950"))   # 한도 1,000건. 활용사례 등록 뒤 올린다
 SUBWAY_USAGE_FILE = _ROOT / "data" / "subway_usage.json"
 SEOUL_TIMES_FILE = _ROOT / "data" / "seoul_times_cache.json"   # 당일 조회한 서울 정류소별 첫차·막차

@@ -537,3 +537,41 @@ def test_subway_headway_follows_the_time_and_counts_other_destinations():
     assert _headway(a, 0, 2, [a, b, loop], "weekday", 725) == 6     # 두 행선지를 합친다
     assert _headway(a, 0, 2, [a, b, loop], "weekday", 1390) == 18   # 밤에는 밤 간격
     assert _headway(a, 0, 2, [a, b, loop], "weekday", 300) is None
+
+
+def test_subway_wait_comes_from_the_timetable():
+    from app.route.search_night_route import _wait_min
+    stop = Stop("a", "a", 37.5, 127.0, departs=(600, 1439))   # 10:00 과 23:59 두 대뿐인 운행 패턴
+    route = BusRoute(id="s", name="s", fare=1550, stops=(stop,), kind="subway", interval_min=10)
+    at = datetime(2026, 12, 29, 23, 30)
+    assert _wait_min(route, stop, at, 2) == 27
+    assert _wait_min(route, stop, at.replace(hour=12, minute=0), 2) is None   # 낮에 23:59 열차를 기다리지 않는다
+    bus = BusRoute(id="b", name="b", fare=1500, stops=(stop,), interval_min=10)
+    assert _wait_min(bus, stop, at, 2) == 5
+
+
+def test_fake_now_moves_the_search_time(monkeypatch):
+    from app.core import config
+    from app.route import search_night_route as m
+    monkeypatch.setattr(config, "FAKE_NOW", "2027-01-01T23:30")
+    assert m._now().strftime("%m-%d %H") == "01-01 23"
+
+
+def test_subway_pattern_with_one_train_is_recommendable():
+    stop = Stop("a", "a", 37.5, 127.0, departs=(1416,))      # 23:36 막차 한 대
+    route = BusRoute(id="s", name="s", fare=1550, stops=(stop,), kind="subway", service_start_min=1416, service_end_min=1416)
+    assert route.is_running(datetime(2026, 12, 29, 23, 30))
+
+
+def test_sunday_does_not_fall_back_to_weekday_trains():
+    from app.route.search_night_route import _wait_min
+    stop = Stop("a", "a", 37.5, 127.0, departs=(1416,), departs_we=(1380,))
+    route = BusRoute(id="s", name="s", fare=1550, stops=(stop,), kind="subway")
+    assert _wait_min(route, stop, datetime(2027, 1, 3, 23, 30), 0) is None    # 일요일 막차 23:00 뒤
+    assert _wait_min(route, stop, datetime(2026, 12, 29, 23, 30), 0) == 6
+
+
+def test_direction_after_turnaround_is_the_terminus():
+    from app.route.search_night_route import _direction
+    stops = tuple(Stop(n, n, 37.5, 127.0, direction="회차", is_turn=n == "회차") for n in ("기점", "회차", "중간", "종점"))
+    assert [_direction(stops, i) for i in range(3)] == ["회차", "종점", "종점"]
